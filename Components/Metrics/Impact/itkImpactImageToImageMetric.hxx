@@ -270,7 +270,12 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::Initialize()
     // Latch each layer's factor at the transform this resolution starts from (the registration sets it before
     // initializing the metric). The optimizer's own first evaluations are ASGD's step-size estimation, at randomly
     // perturbed transforms: latched there, every layer started below 1, the most sensitive ones the lowest.
+    // The evaluation is the metric's own: it draws its samples and its feature subsets itself, where a combination
+    // metric draws them for it and leaves UseMetricSingleThreaded off.
+    const bool useMetricSingleThreaded = this->GetUseMetricSingleThreaded();
+    this->SetUseMetricSingleThreaded(true);
     this->GetValue(this->m_Transform->GetParameters());
+    this->SetUseMetricSingleThreaded(useMetricSingleThreaded);
   }
 } // end Initialize
 
