@@ -1126,7 +1126,8 @@ if(USE_ImpactMetric)
 
   # 2D Static through the multi-metric registration, on 4 threads: its combination metric sets the IMPACT metric's
   # threader after the metric sized its per-thread buffers from -threads. Where the plugin holds its own, static copy
-  # of ITK, only the thread limits elastix hands it keep that threader within those buffers.
+  # of ITK, only the thread limits elastix hands it keep that threader within those buffers. Its two resolutions
+  # compare 2 then 4 feature channels: the evaluation the metric starts a resolution with draws that resolution's.
   elx_add_run_test(2DBrain.IMPACT.bspline.ASGD.004
     ""
     -f ${ELASTIX_DOX_DIR}/exampleinput/fixed.mhd
