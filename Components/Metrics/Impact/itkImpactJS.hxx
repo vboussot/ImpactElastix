@@ -117,6 +117,76 @@ EM_ASYNC_JS(int,
               return 0;
             });
 
+EM_ASYNC_JS(int, impact_js_channels, (int handle, int model, unsigned int * channels, int maxLayers), {
+  const answer = await Module.impactLevels[handle].channels(model);
+  if (answer.length > maxLayers)
+  {
+    throw new Error("IMPACT: model " + model + " keeps " + answer.length + " layers, its LayersMask " + maxLayers);
+  }
+  HEAPU32.set(answer, (channels >>> 0) / 4);
+  return answer.length;
+});
+
+EM_ASYNC_JS(int,
+            impact_js_evaluate_patches,
+            (int                  handle,
+             int                  model,
+             int                  n,
+             int                  pz,
+             int                  py,
+             int                  px,
+             const float *        fixed,
+             const float *        moving,
+             const float *        stats,
+             const double *       directions,
+             const unsigned int * channels,
+             const unsigned int * counts,
+             int                  layers,
+             int                  first,
+             int                  gradient,
+             double *             values,
+             float *              gradients),
+            {
+              const at = (pointer, bytes) => (pointer >>> 0) / bytes;
+              const size = n * pz * py * px;
+              const statistics = HEAPF32.slice(at(stats, 4), at(stats, 4) + 8);
+              const cosines = HEAPF64.slice(at(directions, 8), at(directions, 8) + 18);
+              const request = {
+                model,
+                n,
+                shape : new Float64Array([ pz, py, px ]),
+                fixed : HEAPF32.slice(at(fixed, 4), at(fixed, 4) + size),
+                moving : HEAPF32.slice(at(moving, 4), at(moving, 4) + size),
+                stats : { fixed : statistics.slice(0, 4), moving : statistics.slice(4, 8) },
+                direction : { fixed : cosines.slice(0, 9), moving : cosines.slice(9, 18) },
+                channels : null,
+                first : first !== 0,
+                gradient : gradient !== 0,
+              };
+              if (channels)
+              {
+                request.channels = [];
+                let next = at(channels, 4);
+                for (let l = 0; l < layers; l++)
+                {
+                  const count = HEAPU32[at(counts, 4) + l];
+                  request.channels.push(HEAPU32.slice(next, next + count));
+                  next += count;
+                }
+              }
+              const answer = await Module.impactLevels[handle].evaluatePatches(request);
+              if (answer.values.length !== layers || (gradient && answer.gradient.length !== layers * size))
+              {
+                throw new Error("IMPACT: evaluatePatches gave other than one value and n x patch gradients per kept layer");
+              }
+              HEAPF64.set(answer.values, at(values, 8));
+              if (gradient)
+              {
+                HEAPF32.set(answer.gradient, at(gradients, 4));
+              }
+              return layers;
+            });
+
 EM_JS(void, impact_js_free, (int handle), {
   Module.impactLevels?.[handle]?.free?.();
   if (Module.impactLevels)

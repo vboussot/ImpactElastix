@@ -108,6 +108,29 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::LevelConfiguration() const
 
 template <typename TFixedImage, typename TMovingImage>
 void
+ImpactImageToImageMetric<TFixedImage, TMovingImage>::ImageMetadata(const FixedImageType * image,
+                                                                   float                  stats[4],
+                                                                   double                 direction[9])
+{
+  const auto statistics = StatisticsImageFilter<FixedImageType>::New();
+  statistics->SetInput(image);
+  statistics->Update();
+  stats[0] = static_cast<float>(statistics->GetMinimum());
+  stats[1] = static_cast<float>(statistics->GetMaximum());
+  stats[2] = static_cast<float>(statistics->GetMean());
+  stats[3] = static_cast<float>(statistics->GetSigma());
+  std::fill(direction, direction + 9, 0.0);
+  for (unsigned int r = 0; r < FixedImageDimension; ++r)
+  {
+    for (unsigned int c = 0; c < FixedImageDimension; ++c)
+    {
+      direction[r * 3 + c] = static_cast<double>(std::llround(image->GetDirection()(r, c)));
+    }
+  }
+}
+
+template <typename TFixedImage, typename TMovingImage>
+void
 ImpactImageToImageMetric<TFixedImage, TMovingImage>::ExtractFeaturesMaps(int side)
 {
   using ImageType = FixedImageType; // fixed and moving images are of one type in elastix
@@ -119,22 +142,9 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::ExtractFeaturesMaps(int sid
   const auto &           oldSize = image->GetLargestPossibleRegion().GetSize();
   const auto &           oldSpacing = image->GetSpacing();
 
-  // What a metadata-aware model takes (ComputeImageMetadata): the statistics of the image, its direction rounded.
-  const auto statistics = StatisticsImageFilter<ImageType>::New();
-  statistics->SetInput(image);
-  statistics->Update();
-  const float stats[4] = { static_cast<float>(statistics->GetMinimum()),
-                           static_cast<float>(statistics->GetMaximum()),
-                           static_cast<float>(statistics->GetMean()),
-                           static_cast<float>(statistics->GetSigma()) };
-  double      direction[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-  for (unsigned int r = 0; r < dimension; ++r)
-  {
-    for (unsigned int c = 0; c < dimension; ++c)
-    {
-      direction[r * 3 + c] = static_cast<double>(std::llround(image->GetDirection()(r, c)));
-    }
-  }
+  float  stats[4];
+  double direction[9];
+  ImageMetadata(image, stats, direction);
 
   std::size_t layer = 0;
   for (std::size_t model = 0; model < configs.size(); ++model)
@@ -235,9 +245,9 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::Initialize()
   }
   m_RandomGenerator = std::mt19937(m_Seed > 0 ? m_Seed : static_cast<unsigned int>(time(nullptr)));
 
-  if (m_Mode != "Static")
+  if (m_Mode != "Static" && m_Mode != "Jacobian")
   {
-    itkExceptionMacro("IMPACT's " << m_Mode << " mode does not run in this build: Static only.");
+    itkExceptionMacro("IMPACT has no mode " << m_Mode << ": Static or Jacobian.");
   }
   if (!(m_FixedModelsConfiguration == m_MovingModelsConfiguration))
   {
@@ -248,8 +258,15 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::Initialize()
   this->ReleaseLevel();
   m_Level = impact_js_create(this->LevelConfiguration().c_str());
   m_Layers.clear();
-  this->ExtractFeaturesMaps(0);
-  this->ExtractFeaturesMaps(1);
+  if (m_Mode == "Static")
+  {
+    this->ExtractFeaturesMaps(0);
+    this->ExtractFeaturesMaps(1);
+  }
+  else
+  {
+    this->JacobianLayers();
+  }
 
   if (m_SubsetFeatures.size() != m_Layers.size() || m_LayersWeight.size() != m_Layers.size())
   {
@@ -275,7 +292,61 @@ template <typename TFixedImage, typename TMovingImage>
 void
 ImpactImageToImageMetric<TFixedImage, TMovingImage>::UpdateMovingFeaturesMaps()
 {
-  this->ExtractFeaturesMaps(1);
+  if (m_Mode == "Static")
+  {
+    this->ExtractFeaturesMaps(1);
+  }
+}
+
+template <typename TFixedImage, typename TMovingImage>
+void
+ImpactImageToImageMetric<TFixedImage, TMovingImage>::JacobianLayers()
+{
+  ImageMetadata(ImpactFixedImage(), m_Statistics, m_Directions);
+  ImageMetadata(ImpactMovingImage(), m_Statistics + 4, m_Directions + 9);
+  for (std::size_t model = 0; model < m_FixedModelsConfiguration.size(); ++model)
+  {
+    const ImpactModelConfiguration & config = m_FixedModelsConfiguration[model];
+    if (config.GetPatchSize().size() != FixedImageDimension)
+    {
+      itkExceptionMacro("IMPACT: model " << model << " takes " << config.GetPatchSize().size() << "-D patches, the image is "
+                                         << FixedImageDimension << "-D.");
+    }
+    const unsigned int        kept = NumberOfKeptLayers(config);
+    std::vector<unsigned int> channels(kept);
+    const int got = impact_js_channels(m_Level, static_cast<int>(model), channels.data(), static_cast<int>(kept));
+    if (got != static_cast<int>(kept))
+    {
+      itkExceptionMacro("IMPACT: model " << model << " gave " << got << " layers, its LayersMask keeps " << kept);
+    }
+    for (const unsigned int c : channels)
+    {
+      m_Layers.push_back({ c, nullptr, nullptr });
+    }
+  }
+}
+
+template <typename TFixedImage, typename TMovingImage>
+auto
+ImpactImageToImageMetric<TFixedImage, TMovingImage>::PatchPoint(const FixedImagePointType & center,
+                                                                const std::vector<float> &  offset) const
+  -> FixedImagePointType
+{
+  const auto &        direction = this->GetFixedImage()->GetDirection();
+  FixedImagePointType point(center);
+  const unsigned int  n = std::min<unsigned int>(FixedImageDimension, static_cast<unsigned int>(offset.size()));
+  for (unsigned int j = 0; j < n; ++j)
+  {
+    if (offset[j] == 0.0f)
+    {
+      continue;
+    }
+    for (unsigned int r = 0; r < FixedImageDimension; ++r)
+    {
+      point[r] += direction[r][j] * offset[j];
+    }
+  }
+  return point;
 }
 
 template <typename TFixedImage, typename TMovingImage>
@@ -317,6 +388,15 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::Evaluate(const ParametersTy
 
   const ImageSampleContainerType & samples = *this->GetImageSampler()->GetOutput();
   std::vector<FixedImagePointType> points;
+  if (m_Mode == "Jacobian")
+  {
+    for (std::size_t s = 0; s < samples.size(); ++s)
+    {
+      points.push_back(samples[s].m_ImageCoordinates);
+    }
+    this->EvaluateJacobian(points, value, derivative);
+    return;
+  }
   for (std::size_t s = 0; s < samples.size(); ++s)
   {
     if (this->SampleCheck(samples[s].m_ImageCoordinates))
@@ -368,16 +448,8 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::Evaluate(const ParametersTy
                      sums.data(),
                      gradients.data());
 
-  // Each layer's mean over the points, weighed, and divided by its value at the level's start (LossPerThreadStruct).
-  value = MeasureType{};
-  std::vector<double> scale(layers);
-  for (std::size_t l = 0; l < layers; ++l)
-  {
-    const double layerValue = sums[l] / static_cast<double>(n);
-    const double factor = m_NormalizeLosses ? m_LossNormalization.Latch(l, layerValue) : 1.0;
-    value += m_LayersWeight[l] * factor * layerValue;
-    scale[l] = m_LayersWeight[l] * factor / static_cast<double>(n);
-  }
+  std::vector<double> scale;
+  value = this->CombineLayers(sums, n, scale);
   if (derivative == nullptr)
   {
     return;
@@ -402,6 +474,213 @@ ImpactImageToImageMetric<TFixedImage, TMovingImage>::Evaluate(const ParametersTy
         {
           gradient[r] += scale[l] * direction(r, c) * gradients[(l * n + i) * 3 + c] / spacing[c];
         }
+      }
+    }
+    this->m_AdvancedTransform->GetJacobian(points[i], jacobian, nonZero);
+    for (std::size_t k = 0; k < nonZero.size(); ++k)
+    {
+      (*derivative)[nonZero[k]] +=
+        gradient[0] * jacobian(0, k) + gradient[1] * jacobian(1, k) + gradient[2] * jacobian(2, k);
+    }
+  }
+}
+
+template <typename TFixedImage, typename TMovingImage>
+auto
+ImpactImageToImageMetric<TFixedImage, TMovingImage>::CombineLayers(const std::vector<double> & sums,
+                                                                   std::size_t                 n,
+                                                                   std::vector<double> &       scale) const
+  -> MeasureType
+{
+  // Each layer's mean over the points, weighed, and divided by its value at the level's start (LossPerThreadStruct).
+  MeasureType value{};
+  scale.assign(sums.size(), 0.0);
+  for (std::size_t l = 0; l < sums.size(); ++l)
+  {
+    const double layerValue = sums[l] / static_cast<double>(n);
+    const double factor = m_NormalizeLosses ? m_LossNormalization.Latch(l, layerValue) : 1.0;
+    value += m_LayersWeight[l] * factor * layerValue;
+    scale[l] = m_LayersWeight[l] * factor / static_cast<double>(n);
+  }
+  return value;
+}
+
+template <typename TFixedImage, typename TMovingImage>
+void
+ImpactImageToImageMetric<TFixedImage, TMovingImage>::EvaluateJacobian(const std::vector<FixedImagePointType> & samples,
+                                                                      MeasureType &                            value,
+                                                                      DerivativeType * derivative) const
+{
+  const auto &       configs = m_FixedModelsConfiguration;
+  const auto * const mask = this->GetMovingImageMask();
+
+  // The points whose every model's patch maps inside the moving image and its mask (GeneratePatchIndex).
+  std::vector<FixedImagePointType> points;
+  for (const FixedImagePointType & center : samples)
+  {
+    bool inside = true;
+    for (std::size_t model = 0; inside && model < configs.size(); ++model)
+    {
+      for (const std::vector<float> & offset : configs[model].GetPatchIndex())
+      {
+        const MovingImagePointType mapped = this->TransformPoint(this->PatchPoint(center, offset));
+        if (!Superclass::m_Interpolator->IsInsideBuffer(mapped) ||
+            (mask != nullptr && !mask->IsInsideInWorldSpace(mapped)))
+        {
+          inside = false;
+          break;
+        }
+      }
+    }
+    if (inside)
+    {
+      points.push_back(center);
+    }
+  }
+  Superclass::m_NumberOfPixelsCounted = points.size();
+  this->CheckNumberOfSamples();
+  const std::size_t n = points.size(), layers = m_Layers.size();
+  value = MeasureType{};
+  if (derivative != nullptr)
+  {
+    derivative->SetSize(this->GetNumberOfParameters());
+    derivative->Fill(DerivativeValueType{});
+  }
+  if (n == 0)
+  {
+    return;
+  }
+
+  // The channels each layer compares at this evaluation, drawn as the native metric draws them.
+  std::vector<std::vector<unsigned int>> subsets(layers);
+  for (std::size_t l = 0; l < layers; ++l)
+  {
+    subsets[l] = this->GetSubsetOfFeatures(m_FeaturesIndexes[l], m_SubsetFeatures[l]);
+  }
+
+  // A batch of points at a time where every layer's loss is a sum over the points (2^19 patch pixels, as a browser's
+  // device holds them); NCC and Dice compare the points together, in one call.
+  const bool separable = std::all_of(m_Distance.begin(), m_Distance.end(), [](const std::string & distance) {
+    return distance == "L1" || distance == "L2" || distance == "Cosine" || distance == "L1Cosine";
+  });
+  constexpr std::size_t batchPixels = std::size_t{ 1 } << 19;
+
+  // Each layer's sum of the points' losses, and per layer and point the derivative of that sum with respect to the
+  // point: the derivative to each pixel of its moving patch along the moving image's gradient there, summed.
+  std::vector<double> sums(layers, 0.0), pointGradients(derivative != nullptr ? layers * n * 3 : 0, 0.0);
+  std::vector<float>  fixedValues, movingValues, movingGradients, gradients;
+  std::size_t         layer = 0;
+  bool                first = true;
+  for (std::size_t model = 0; model < configs.size(); ++model)
+  {
+    const std::vector<std::vector<float>> & offsets = configs[model].GetPatchIndex();
+    const std::vector<int64_t> &            size = configs[model].GetPatchSize(); // x, y, z
+    const std::size_t                       v = offsets.size();
+    if (v != static_cast<std::size_t>(size[0] * size[1] * size[2]))
+    {
+      itkExceptionMacro("IMPACT: model " << model << "'s patch holds " << v << " offsets, not its PatchSize's pixels");
+    }
+    const unsigned int        kept = NumberOfKeptLayers(configs[model]);
+    std::vector<unsigned int> channels, counts;
+    bool                      every = true;
+    for (unsigned int k = 0; k < kept; ++k)
+    {
+      const std::vector<unsigned int> & subset = subsets[layer + k];
+      channels.insert(channels.end(), subset.begin(), subset.end());
+      counts.push_back(subset.size());
+      every = every && subset.size() == m_Layers[layer + k].channels;
+    }
+    const std::size_t   batch = separable ? std::clamp<std::size_t>(batchPixels / v, 1, n) : n;
+    std::vector<double> values(kept);
+    for (std::size_t begin = 0; begin < n; begin += batch)
+    {
+      const std::size_t b = std::min(batch, n - begin);
+      fixedValues.assign(b * v, 0.0f);
+      movingValues.assign(b * v, 0.0f);
+      movingGradients.assign(derivative != nullptr ? b * v * 3 : 0, 0.0f);
+      for (std::size_t s = 0; s < b; ++s)
+      {
+        for (std::size_t i = 0; i < v; ++i)
+        {
+          // The fixed image by its cubic B-spline, the moving image by the metric's interpolator through the
+          // transform, with its gradient (EvaluateFixedImagesPatchValue, EvaluateMovingImagesPatchValuesAndJacobians).
+          const FixedImagePointType point = this->PatchPoint(points[begin + s], offsets[i]);
+          fixedValues[s * v + i] = static_cast<float>(m_FixedInterpolator->Evaluate(point));
+          RealType                  movingValue{};
+          MovingImageDerivativeType movingGradient;
+          this->EvaluateMovingImageValueAndDerivative(
+            this->TransformPoint(point), movingValue, derivative != nullptr ? &movingGradient : nullptr);
+          movingValues[s * v + i] = static_cast<float>(movingValue);
+          if (derivative != nullptr)
+          {
+            for (unsigned int d = 0; d < 3; ++d)
+            {
+              movingGradients[(s * v + i) * 3 + d] = static_cast<float>(movingGradient[d]);
+            }
+          }
+        }
+      }
+      gradients.assign(derivative != nullptr ? kept * b * v : 0, 0.0f);
+      impact_js_evaluate_patches(m_Level,
+                                 static_cast<int>(model),
+                                 static_cast<int>(b),
+                                 static_cast<int>(size[2]),
+                                 static_cast<int>(size[1]),
+                                 static_cast<int>(size[0]),
+                                 fixedValues.data(),
+                                 movingValues.data(),
+                                 m_Statistics,
+                                 m_Directions,
+                                 every ? nullptr : channels.data(),
+                                 every ? nullptr : counts.data(),
+                                 static_cast<int>(kept),
+                                 first,
+                                 derivative != nullptr,
+                                 values.data(),
+                                 gradients.data());
+      first = false;
+      for (unsigned int k = 0; k < kept; ++k)
+      {
+        sums[layer + k] += values[k];
+        if (derivative == nullptr)
+        {
+          continue;
+        }
+        for (std::size_t s = 0; s < b; ++s)
+        {
+          double * const at = &pointGradients[((layer + k) * n + begin + s) * 3];
+          for (std::size_t i = 0; i < v; ++i)
+          {
+            const double g = gradients[(k * b + s) * v + i];
+            for (unsigned int d = 0; d < 3; ++d)
+            {
+              at[d] += g * movingGradients[(s * v + i) * 3 + d];
+            }
+          }
+        }
+      }
+    }
+    layer += kept;
+  }
+
+  std::vector<double> scale;
+  value = this->CombineLayers(sums, n, scale);
+  if (derivative == nullptr)
+  {
+    return;
+  }
+
+  // Through the transform's Jacobian at the point (ComputeValueAndDerivativeJacobian's bmm).
+  TransformJacobianType      jacobian;
+  NonZeroJacobianIndicesType nonZero(this->m_AdvancedTransform->GetNumberOfNonZeroJacobianIndices());
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    double gradient[3] = { 0, 0, 0 };
+    for (std::size_t l = 0; l < layers; ++l)
+    {
+      for (unsigned int d = 0; d < 3; ++d)
+      {
+        gradient[d] += scale[l] * pointGradients[(l * n + i) * 3 + d];
       }
     }
     this->m_AdvancedTransform->GetJacobian(points[i], jacobian, nonZero);

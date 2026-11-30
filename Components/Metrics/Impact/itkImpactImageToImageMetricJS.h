@@ -38,7 +38,10 @@ namespace itk
  * on each model's grid (ImageToTensorFilter's grid), the channels drawn, the layers' weights and their normalization,
  * and the chain rule through the transform's Jacobian. What the native metric ran on LibTorch (the networks, the
  * feature maps and their cubic B-spline interpolation, the distances) is asked of the page's konfai-impact through
- * the JavaScript calls of itkImpactJS.h. Static mode only, and one model list for both images.
+ * the JavaScript calls of itkImpactJS.h. Both modes: Static on the feature maps, Jacobian on the patches read here
+ * around each point (the fixed image's cubic B-spline, the moving image's values and gradient through the transform),
+ * whose loss konfai-impact derives with respect to each moving pixel. One model list for both images, and models of
+ * the image's dimension.
  *
  * \ingroup RegistrationMetrics
  * \ingroup Metrics
@@ -71,6 +74,8 @@ public:
   using typename Superclass::FixedImagePointType;
   using typename Superclass::MovingImagePointType;
   using typename Superclass::NonZeroJacobianIndicesType;
+  using typename Superclass::RealType;
+  using typename Superclass::MovingImageDerivativeType;
 
   itkStaticConstMacro(FixedImageDimension, unsigned int, FixedImageType::ImageDimension);
   itkStaticConstMacro(MovingImageDimension, unsigned int, MovingImageType::ImageDimension);
@@ -149,9 +154,34 @@ private:
   void
   Evaluate(const ParametersType & parameters, MeasureType & value, DerivativeType * derivative) const;
 
+  /** Jacobian mode's evaluation at the sampled points `samples`: each model's patches around the points whose every
+   * patch pixel maps inside the moving image (ComputeValueAndDerivativeJacobian). */
+  void
+  EvaluateJacobian(const std::vector<FixedImagePointType> & samples,
+                   MeasureType &                            value,
+                   DerivativeType *                         derivative) const;
+
+  /** The weighted, normalized sum of the layers' losses (`sums`, each over `n` points), and each layer's factor of
+   * the derivative of its sum. */
+  MeasureType
+  CombineLayers(const std::vector<double> & sums, std::size_t n, std::vector<double> & scale) const;
+
+  /** The statistics [min, max, mean, sigma] and the direction, rounded, a metadata-aware model takes of an image
+   * (ComputeImageMetadata). */
+  static void
+  ImageMetadata(const FixedImageType * image, float stats[4], double direction[9]);
+
   /** The maps of every model on one image (0 fixed, 1 moving): their grids, and their channels for the fixed. */
   void
   ExtractFeaturesMaps(int side);
+
+  /** Jacobian mode's layers: each kept layer's channels, as the models' example outputs give them. */
+  void
+  JacobianLayers();
+
+  /** The point `offset` (along the fixed image's axes, mm) away from `center` (PatchPoint). */
+  FixedImagePointType
+  PatchPoint(const FixedImagePointType & center, const std::vector<float> & offset) const;
 
   /** The level's JSON for impact_js_create. */
   std::string
@@ -204,6 +234,9 @@ private:
 
   int                                    m_Level{ -1 };
   std::vector<Layer>                     m_Layers;
+  /** Jacobian mode: the fixed then the moving image's statistics and rounded directions. */
+  float                                  m_Statistics[8]{};
+  double                                 m_Directions[18]{};
   std::vector<std::vector<unsigned int>> m_FeaturesIndexes;
   mutable std::mt19937                   m_RandomGenerator;
   mutable Impact::LossNormalization      m_LossNormalization;

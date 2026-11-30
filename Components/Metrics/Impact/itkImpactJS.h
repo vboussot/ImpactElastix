@@ -60,6 +60,37 @@ extern "C"
                      double *             values,
                      float *              gradients);
 
+  /** Jacobian mode: the channels of each kept layer of `model`, written to `channels` (room for `maxLayers`);
+   * returns the number of kept layers. */
+  int
+  impact_js_channels(int handle, int model, unsigned int * channels, int maxLayers);
+
+  /** Jacobian mode: the losses of `model`'s kept layers on `n` patches of `pz` x `py` x `px` pixels (x fastest)
+   * around the points, `fixed` and `moving` holding each patch's pixels one patch after the other; `stats` the
+   * [min, max, mean, sigma] of the fixed then the moving image, `directions` their directions (row by row, rounded);
+   * `channels`, when not null, each layer's drawn channels (`counts` of them, one layer after the other). `first` is
+   * set on the first call of an evaluation. Writes each layer's sum of the points' losses to `values` and, when
+   * `gradient`, the derivative of that sum with respect to each pixel of the moving patches to `gradients`
+   * [layers][n][pz py px]; returns the number of kept layers. */
+  int
+  impact_js_evaluate_patches(int                  handle,
+                             int                  model,
+                             int                  n,
+                             int                  pz,
+                             int                  py,
+                             int                  px,
+                             const float *        fixed,
+                             const float *        moving,
+                             const float *        stats,
+                             const double *       directions,
+                             const unsigned int * channels,
+                             const unsigned int * counts,
+                             int                  layers,
+                             int                  first,
+                             int                  gradient,
+                             double *             values,
+                             float *              gradients);
+
   /** The level's resources released. */
   void
   impact_js_free(int handle);
