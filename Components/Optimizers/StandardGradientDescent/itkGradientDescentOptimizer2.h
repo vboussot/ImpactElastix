@@ -19,6 +19,7 @@
 #define itkGradientDescentOptimizer2_h
 
 #include "itkScaledSingleValuedNonLinearOptimizer.h"
+#include "itkMultiThreaderBase.h"
 
 
 namespace itk
@@ -153,6 +154,8 @@ private:
   bool          m_Stop{ false };
   unsigned long m_NumberOfIterations{ 100 };
   unsigned long m_CurrentIteration{ 0 };
+
+  const MultiThreaderBase::Pointer m_Threader{ MultiThreaderBase::New() };
 };
 
 } // end namespace itk

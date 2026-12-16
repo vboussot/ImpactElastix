@@ -22,6 +22,8 @@
 #include "itkEventObject.h"
 #include "itkMacro.h"
 
+#include <algorithm> // For clamp.
+
 
 namespace itk
 {
@@ -174,22 +176,30 @@ GradientDescentOptimizer2 ::AdvanceOneStep()
 {
   itkDebugMacro("AdvanceOneStep");
 
-  /** Get space dimension. */
-  const unsigned int spaceDimension = this->GetScaledCostFunction()->GetNumberOfParameters();
+  const SizeValueType numberOfParameters = this->GetScaledCostFunction()->GetNumberOfParameters();
 
-  /** Get a reference to the previously allocated newPosition. */
-  ParametersType & newPosition = this->m_ScaledCurrentPosition;
+  /** The position is updated in place. */
+  double * const       position = this->m_ScaledCurrentPosition.data_block();
+  const double * const gradient = m_Gradient.data_block();
+  const double         learningRate = m_LearningRate;
 
-  /** Advance one step. */
-  // single-threaded since it is fastest most of the times
-  /** Get a reference to the current position. */
-  const ParametersType & currentPosition = this->GetScaledCurrentPosition();
+  /** A range of fewer parameters costs less than handing it to another thread. */
+  constexpr SizeValueType parametersPerRange{ 16384 };
+  const SizeValueType     numberOfRanges =
+    std::clamp<SizeValueType>(numberOfParameters / parametersPerRange, 1, m_Threader->GetMaximumNumberOfThreads());
+  m_Threader->SetNumberOfWorkUnits(numberOfRanges);
 
-  /** Update the new position. */
-  for (unsigned int j = 0; j < spaceDimension; ++j)
-  {
-    newPosition[j] = currentPosition[j] - this->m_LearningRate * this->m_Gradient[j];
-  }
+  m_Threader->ParallelizeArray(
+    0,
+    numberOfRanges,
+    [=](const SizeValueType range) {
+      const SizeValueType end = (range + 1) * numberOfParameters / numberOfRanges;
+      for (SizeValueType j = range * numberOfParameters / numberOfRanges; j < end; ++j)
+      {
+        position[j] -= learningRate * gradient[j];
+      }
+    },
+    nullptr);
 
   this->InvokeEvent(IterationEvent());
 
