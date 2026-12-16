@@ -29,6 +29,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <functional> // For greater_equal.
+#include <limits>
+#include <numeric> // For iota.
 #include <vector>
 
 namespace itk
@@ -79,6 +82,31 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   NonZeroJacobianIndicesType   jacind(sizejacind);
   assert((sizejacind > 0) && (jacind.front() == 0));
 
+  /** The rows of a Jacobian in which each of its columns is not zero, one bit a row. Two columns that share
+   * no row give J'J a zero, and J C J' nothing: those of a B-spline share a row one time in three.
+   */
+  static_assert(outdim <= std::numeric_limits<unsigned int>::digits);
+  const auto findRowsOfColumns = [](const JacobianType & jacobian, std::vector<unsigned int> & rowsOfColumn) {
+    for (unsigned int c = 0; c < rowsOfColumn.size(); ++c)
+    {
+      unsigned int rows = 0;
+      for (unsigned int k = 0; k < outdim; ++k)
+      {
+        rows |= static_cast<unsigned int>(jacobian[k][c] != 0.0) << k;
+      }
+      rowsOfColumn[c] = rows;
+    }
+  };
+  /** The row of a column that is not zero in one row only; outdim otherwise. */
+  const auto singleRow = [](const unsigned int rows) {
+    unsigned int k = 0;
+    while (k < outdim && rows != (1u << k))
+    {
+      ++k;
+    }
+    return k;
+  };
+
   using FreqPairType = std::pair<unsigned int, unsigned int>;
   std::vector<FreqPairType> difHist2;
 
@@ -105,7 +133,8 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
      * matrix is injected in the cov matrix, for easy further calculations,
      * and the bandcov matrix is deleted.
      */
-    unsigned int onezero = 0;
+    unsigned int              onezero = 0;
+    std::vector<unsigned int> rowsOfColumn(sizejacind);
     for (unsigned int s = 0; s < m_NumberOfBandStructureSamples; ++s)
     {
       /** Semi-randomly get some samples from the sample container. */
@@ -122,14 +151,18 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
         continue;
       }
 
-      /** Fill the histogram of parameter nr differences. */
+      /** Fill the histogram of parameter nr differences, of the elements of J'J that are not zero. */
+      findRowsOfColumns(jacj, rowsOfColumn);
       for (unsigned int i = 0; i < sizejacind; ++i)
       {
         const int jacindi = static_cast<int>(jacind[i]);
         for (unsigned int j = i; j < sizejacind; ++j)
         {
-          const int jacindj = static_cast<int>(jacind[j]);
-          difHist[static_cast<unsigned int>(std::abs(jacindj - jacindi))]++;
+          if (rowsOfColumn[i] & rowsOfColumn[j])
+          {
+            const int jacindj = static_cast<int>(jacind[j]);
+            difHist[static_cast<unsigned int>(std::abs(jacindj - jacindi))]++;
+          }
         }
       }
     }
@@ -205,17 +238,86 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
         /** Where the parameters of this thread are among the nonzero Jacobian indices. */
         std::vector<unsigned int> own;
 
+        /** The columns of the Jacobian that share a nonzero row with a column, from the rows in which each
+         * column is not zero (one bit a row): the other elements of J'J are zero. Each column of the
+         * Jacobian of a B-spline has one nonzero row, which it shares with a third of the columns.
+         */
+        struct ColumnsSharingARow
+        {
+          std::vector<unsigned int> RowsOfColumn;
+          std::vector<unsigned int> ColumnsOfRow[outdim];
+          std::vector<unsigned int> AllColumns;
+          std::vector<unsigned int> NoColumn;
+
+          explicit ColumnsSharingARow(const unsigned int numberOfColumns)
+            : RowsOfColumn(numberOfColumns)
+            , AllColumns(numberOfColumns)
+          {
+            std::iota(AllColumns.begin(), AllColumns.end(), 0u);
+          }
+
+          /** To call when RowsOfColumn has changed. */
+          void
+          Update()
+          {
+            for (unsigned int k = 0; k < outdim; ++k)
+            {
+              ColumnsOfRow[k].clear();
+              for (unsigned int c = 0; c < RowsOfColumn.size(); ++c)
+              {
+                if ((RowsOfColumn[c] >> k) & 1u)
+                {
+                  ColumnsOfRow[k].push_back(c);
+                }
+              }
+            }
+          }
+
+          const std::vector<unsigned int> &
+          operator[](const unsigned int column) const
+          {
+            const unsigned int rows = RowsOfColumn[column];
+            if (rows & (rows - 1))
+            {
+              return AllColumns;
+            }
+            for (unsigned int k = 0; k < outdim; ++k)
+            {
+              if ((rows >> k) & 1u)
+              {
+                return ColumnsOfRow[k];
+              }
+            }
+            return NoColumn;
+          }
+        };
+        /** Of the sample, and of the samples of the sum. */
+        ColumnsSharingARow sharing(sizejacind);
+        ColumnsSharingARow sharingOfSum(sizejacind);
+
+        /** Whether the nonzero Jacobian indices of the sum go up: the columns of the upper elements of a row
+         * are then those from its own on, the first of which this returns.
+         */
+        bool       ascending = false;
+        const auto firstUpperColumn = [&ascending](const std::vector<unsigned int> & columns, const unsigned int pi) {
+          return ascending ? std::lower_bound(columns.begin(), columns.end(), pi) : columns.begin();
+        };
+
         /** Update covariance matrix. */
         const auto updateCovariance = [&] {
+          sharingOfSum.Update();
           for (const unsigned int pi : own)
           {
             const unsigned int p = prevjacind[pi];
-            for (unsigned int qi = 0; qi < sizejacind; ++qi)
+            const auto &       columns = sharingOfSum[pi];
+            for (auto column = firstUpperColumn(columns, pi); column != columns.end(); ++column)
             {
+              const unsigned int qi = *column;
               const unsigned int q = prevjacind[qi];
               if (q >= p)
               {
                 const double tempval = jactjac[pi][qi] / n;
+                jactjac[pi][qi] = 0.0;
                 if (std::abs(tempval) > 1e-14)
                 {
                   const unsigned int bandindex = bandcovMap[q - p];
@@ -231,6 +333,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
               }
             } // qi
           } // pi
+          std::fill(sharingOfSum.RowsOfColumn.begin(), sharingOfSum.RowsOfColumn.end(), 0u);
         };
 
         for (const auto & sample : samples)
@@ -253,6 +356,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
           {
             updateCovariance();
             prevjacind = nzji;
+            ascending = std::adjacent_find(nzji.begin(), nzji.end(), std::greater_equal<>()) == nzji.end();
             own.clear();
             for (unsigned int pi = 0; pi < sizejacind; ++pi)
             {
@@ -262,20 +366,38 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
               }
             }
           }
+          findRowsOfColumns(jacj, sharing.RowsOfColumn);
+          for (unsigned int c = 0; c < sizejacind; ++c)
+          {
+            sharingOfSum.RowsOfColumn[c] |= sharing.RowsOfColumn[c];
+          }
+          sharing.Update();
           for (const unsigned int pi : own)
           {
-            double * const row = jactjac[pi];
-            for (unsigned int qi = 0; qi < sizejacind; ++qi)
+            double * const     row = jactjac[pi];
+            const unsigned int onlyRow = singleRow(sharing.RowsOfColumn[pi]);
+            const auto &       columns = sharing[pi];
+            for (auto column = firstUpperColumn(columns, pi); column != columns.end(); ++column)
             {
-              if (nzji[qi] >= nzji[pi])
+              const unsigned int qi = *column;
+              if (ascending || nzji[qi] >= nzji[pi])
               {
-                /** An element of J_j^T J_j, summed over the rows of J_j as vnl_fastops sums it. */
+                /** An element of J_j^T J_j, summed over the rows of J_j as vnl_fastops sums it: the other
+                 * terms of a column of one row are zero.
+                 */
                 double accum = 0;
-                for (unsigned int k = 0; k < outdim; ++k)
+                if (onlyRow < outdim)
                 {
-                  accum += jacj[k][pi] * jacj[k][qi];
+                  accum = jacj[onlyRow][pi] * jacj[onlyRow][qi];
                 }
-                row[qi] = sameIndices ? row[qi] + accum : accum;
+                else
+                {
+                  for (unsigned int k = 0; k < outdim; ++k)
+                  {
+                    accum += jacj[k][pi] * jacj[k][qi];
+                  }
+                }
+                row[qi] += accum;
               }
             }
           }
@@ -375,6 +497,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
       JacobianType               jacjcovjacj(outdim, outdim);
       /** Where each parameter is among the nonzero Jacobian indices of the sample; sizejacind elsewhere. */
       std::vector<SizeValueType> jacindExpanded(numberOfParameters, sizejacind);
+      std::vector<unsigned int>  rowsOfColumn(sizejacind);
       double                     maxJJ = 0.0;
       double                     maxJCJ = 0.0;
 
@@ -414,11 +537,13 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
         /** Store the nonzero Jacobian indices in a different format
          * and create the sparse diagcov.
          */
+        findRowsOfColumns(jacj, rowsOfColumn);
         for (unsigned int pi = 0; pi < sizejacind; ++pi)
         {
           const unsigned int p = nzji[pi];
           jacindExpanded[p] = pi;
           diagcovsparse[pi] = diagcov[p];
+          rowsOfColumn[pi] = singleRow(rowsOfColumn[pi]);
         }
 
         /** We below calculate jacjC = J_j cov^T, but later we will correct
@@ -438,10 +563,18 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
             {
               /** If found, update the jacjC matrix. */
               const CovarianceValueType covElement = covRowEntry.second;
-              for (unsigned int dx = 0; dx < outdim; ++dx)
+              if (const unsigned int onlyRow = rowsOfColumn[qi]; onlyRow < outdim)
               {
-                jacjcov[dx][pi] += jacj[dx][qi] * covElement;
-              } // dx
+                /** The other rows of this column are zero: they add nothing. */
+                jacjcov[onlyRow][pi] += jacj[onlyRow][qi] * covElement;
+              }
+              else
+              {
+                for (unsigned int dx = 0; dx < outdim; ++dx)
+                {
+                  jacjcov[dx][pi] += jacj[dx][qi] * covElement;
+                } // dx
+              }
             } // if qi < sizejacind
           } // for covrow
         } // pi
