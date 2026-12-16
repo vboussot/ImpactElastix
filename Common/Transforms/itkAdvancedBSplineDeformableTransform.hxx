@@ -37,7 +37,6 @@
 
 #include "itkAdvancedBSplineDeformableTransform.h"
 #include "itkContinuousIndex.h"
-#include "itkImageScanlineConstIterator.h"
 #include "itkIdentityTransform.h"
 #include <vnl/vnl_math.h>
 
@@ -214,6 +213,50 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::Tran
 
   return outputPoint;
 }
+
+
+/**
+ * ********************* CopySupportCoefficients ****************************
+ */
+
+template <typename TScalarType, unsigned int NDimensions, unsigned int VSplineOrder>
+void
+AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::CopySupportCoefficients(
+  const IndexType &                                                               supportIndex,
+  std::array<typename WeightsType::ValueType, NumberOfWeights * SpaceDimension> & coeffs) const
+{
+  /** The coefficients are read where they are in the buffers of the coefficient images, a line of the
+   * support after the other.
+   */
+  const ImageType &             grid = *Superclass::m_CoefficientImages[0];
+  const OffsetValueType * const strides = grid.GetOffsetTable();
+  const OffsetValueType         firstLine = grid.ComputeOffset(supportIndex);
+  const auto                    supportSize = WeightsFunctionType::SupportSize;
+  auto                          output = coeffs.begin();
+  for (unsigned int dim = 0; dim < SpaceDimension; ++dim)
+  {
+    const PixelType * const coefficients = Superclass::m_CoefficientImages[dim]->GetBufferPointer();
+    OffsetValueType         line = firstLine;
+    unsigned int            position[SpaceDimension] = {};
+    for (bool lines = true; lines;)
+    {
+      output = std::copy_n(coefficients + line, supportSize[0], output);
+
+      /** The next line of the support: a step along the first axis that has one left. */
+      lines = false;
+      for (unsigned int d = 1; d < SpaceDimension && !lines; ++d)
+      {
+        line += strides[d];
+        lines = ++position[d] < supportSize[d];
+        if (!lines)
+        {
+          line -= strides[d] * static_cast<OffsetValueType>(supportSize[d]);
+          position[d] = 0;
+        }
+      }
+    }
+  }
+} // end CopySupportCoefficients()
 
 
 /**
@@ -399,26 +442,10 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::GetS
   /** Array for CoefficientImage values */
   std::array<typename WeightsType::ValueType, NumberOfWeights * SpaceDimension> coeffs;
 
-  const IndexType  supportIndex = WeightFunctionBaseType::ComputeStartIndex(cindex);
-  const RegionType supportRegion(supportIndex, WeightsFunctionType::SupportSize);
+  const IndexType supportIndex = WeightFunctionBaseType::ComputeStartIndex(cindex);
 
   /** Copy values from coefficient image to linear coeffs array. */
-  auto itCoeffsLinear = coeffs.begin();
-  for (unsigned int dim = 0; dim < SpaceDimension; ++dim)
-  {
-    ImageScanlineConstIterator<ImageType> itCoef(Superclass::m_CoefficientImages[dim], supportRegion);
-
-    while (!itCoef.IsAtEnd())
-    {
-      while (!itCoef.IsAtEndOfLine())
-      {
-        *itCoeffsLinear = itCoef.Value();
-        ++itCoeffsLinear;
-        ++itCoef;
-      }
-      itCoef.NextLine();
-    }
-  }
+  this->CopySupportCoefficients(supportIndex, coeffs);
 
   /** Compute the spatial Jacobian sj:
    *    dT_{dim} / dx_i = delta_{dim,i} + \sum coefs_{dim} * weights * PointToGridIndex.
@@ -497,27 +524,10 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::GetS
   /** Array for CoefficientImage values */
   std::array<WeightsValueType, NumberOfWeights * SpaceDimension> coeffs;
 
-  const IndexType  supportIndex = WeightFunctionBaseType::ComputeStartIndex(cindex);
-  const RegionType supportRegion(supportIndex, WeightsFunctionType::SupportSize);
+  const IndexType supportIndex = WeightFunctionBaseType::ComputeStartIndex(cindex);
 
   /** Copy values from coefficient image to linear coeffs array. */
-  auto itCoeffsLinear = coeffs.begin();
-  for (unsigned int dim = 0; dim < SpaceDimension; ++dim)
-  {
-    ImageScanlineConstIterator<ImageType> itCoef(Superclass::m_CoefficientImages[dim], supportRegion);
-
-    // for( unsigned int mu = 0; mu < NumberOfWeights; ++mu )
-    while (!itCoef.IsAtEnd())
-    {
-      while (!itCoef.IsAtEndOfLine())
-      {
-        *itCoeffsLinear = itCoef.Value();
-        ++itCoeffsLinear;
-        ++itCoef;
-      }
-      itCoef.NextLine();
-    }
-  }
+  this->CopySupportCoefficients(supportIndex, coeffs);
 
   /** For all derivative directions, compute the spatial Hessian.
    * The derivatives are d^2T / dx_i dx_j.
@@ -707,23 +717,7 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::GetJ
   std::array<WeightsValueType, NumberOfWeights * SpaceDimension> coeffs;
 
   /** Copy values from coefficient image to linear coeffs array. */
-  // takes considerable amount of time : 27% of this function. // with old region iterator, check with new
-  auto itCoeffsLinear = coeffs.begin();
-  for (unsigned int dim = 0; dim < SpaceDimension; ++dim)
-  {
-    ImageScanlineConstIterator<ImageType> itCoef(Superclass::m_CoefficientImages[dim], supportRegion);
-
-    while (!itCoef.IsAtEnd())
-    {
-      while (!itCoef.IsAtEndOfLine())
-      {
-        *itCoeffsLinear = itCoef.Value();
-        ++itCoeffsLinear;
-        ++itCoef;
-      }
-      itCoef.NextLine();
-    }
-  }
+  this->CopySupportCoefficients(supportIndex, coeffs);
 
   /** On the stack instead of heap is faster. */
   const unsigned int d = SpaceDimension * (SpaceDimension + 1) / 2;
@@ -966,23 +960,7 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::GetJ
   std::array<WeightsValueType, NumberOfWeights * SpaceDimension> coeffs;
 
   /** Copy values from coefficient image to linear coeffs array. */
-  // takes considerable amount of time : 27% of this function. // with old region iterator, check with new
-  auto itCoeffsLinear = coeffs.begin();
-  for (unsigned int dim = 0; dim < SpaceDimension; ++dim)
-  {
-    ImageScanlineConstIterator<ImageType> itCoef(Superclass::m_CoefficientImages[dim], supportRegion);
-
-    while (!itCoef.IsAtEnd())
-    {
-      while (!itCoef.IsAtEndOfLine())
-      {
-        *itCoeffsLinear = itCoef.Value();
-        ++itCoeffsLinear;
-        ++itCoef;
-      }
-      itCoef.NextLine();
-    }
-  }
+  this->CopySupportCoefficients(supportIndex, coeffs);
 
   /** On the stack instead of heap is faster. */
   const unsigned int d = SpaceDimension * (SpaceDimension + 1) / 2;
