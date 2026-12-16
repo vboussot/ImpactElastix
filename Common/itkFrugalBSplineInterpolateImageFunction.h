@@ -161,13 +161,32 @@ public:
 #endif
   }
 
-protected:
-  FrugalBSplineInterpolateImageFunction() = default;
-  ~FrugalBSplineInterpolateImageFunction() override = default;
-
   using typename Superclass::ContinuousIndexType;
   using typename Superclass::CovariantVectorType;
   using typename Superclass::OutputType;
+
+  using Superclass::EvaluateAtContinuousIndex;
+
+  /** The superclass allocates the matrices of its weights and of its indices at each call: at order 1 or 3
+   * the value needs none of them.
+   */
+  OutputType
+  EvaluateAtContinuousIndex(const ContinuousIndexType & x) const override
+  {
+    switch (this->m_SplineOrder)
+    {
+      case 1:
+        return this->template Value<1>(x);
+      case 3:
+        return this->template Value<3>(x);
+      default:
+        return Superclass::EvaluateAtContinuousIndex(x);
+    }
+  }
+
+protected:
+  FrugalBSplineInterpolateImageFunction() = default;
+  ~FrugalBSplineInterpolateImageFunction() override = default;
 
   OutputType
   EvaluateAtContinuousIndexInternal(const ContinuousIndexType & x,

@@ -19,7 +19,7 @@
 #define elxBSplineResampleInterpolator_h
 
 #include "elxIncludes.h" // include first to avoid MSVS warning
-#include "itkBSplineInterpolateImageFunction.h"
+#include "itkFrugalBSplineInterpolateImageFunction.h"
 
 namespace elastix
 {
@@ -52,9 +52,9 @@ namespace elastix
 
 template <typename TElastix>
 class ITK_TEMPLATE_EXPORT BSplineResampleInterpolator
-  : public itk::BSplineInterpolateImageFunction<typename ResampleInterpolatorBase<TElastix>::InputImageType,
-                                                typename ResampleInterpolatorBase<TElastix>::CoordinateType,
-                                                double>
+  : public itk::FrugalBSplineInterpolateImageFunction<typename ResampleInterpolatorBase<TElastix>::InputImageType,
+                                                      typename ResampleInterpolatorBase<TElastix>::CoordinateType,
+                                                      double>
   , // CoefficientType
     public ResampleInterpolatorBase<TElastix>
 {
@@ -63,9 +63,10 @@ public:
 
   /** Standard ITK-stuff. */
   using Self = BSplineResampleInterpolator;
-  using Superclass1 = itk::BSplineInterpolateImageFunction<typename ResampleInterpolatorBase<TElastix>::InputImageType,
-                                                           typename ResampleInterpolatorBase<TElastix>::CoordinateType,
-                                                           double>;
+  using Superclass1 =
+    itk::FrugalBSplineInterpolateImageFunction<typename ResampleInterpolatorBase<TElastix>::InputImageType,
+                                               typename ResampleInterpolatorBase<TElastix>::CoordinateType,
+                                               double>;
   using Superclass2 = ResampleInterpolatorBase<TElastix>;
   using Pointer = itk::SmartPointer<Self>;
   using ConstPointer = itk::SmartPointer<const Self>;
