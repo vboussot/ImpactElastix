@@ -233,7 +233,8 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
      * that is zero in the range of a thread costs it a Jacobian.
      */
     const auto          threader = MultiThreaderBase::New();
-    const SizeValueType numberOfOwners = threader->GetNumberOfWorkUnits();
+    const SizeValueType numberOfOwners =
+      std::min<SizeValueType>(threader->GetMaximumNumberOfThreads(), numberOfParameters);
     threader->ParallelizeArray(
       0,
       numberOfOwners,
