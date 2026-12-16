@@ -683,9 +683,41 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
           for (unsigned int pi = 0; pi < sizejacind; ++pi)
           {
             const double * const covRow = bandcov[nzji[pi]];
+
+            /** An element of J_j C is summed in a register while the columns that add to it have the same
+             * single row, as those of a B-spline have: an addition does not wait for a store.
+             */
+            unsigned int        sumRow = outdim;
+            CovarianceValueType sum = 0.0;
             for (unsigned int e = firstBandedElement[pi]; e < firstBandedElement[pi + 1]; ++e)
             {
-              addToJacjcov(pi, bandedElements[e].Column, covRow[bandedElements[e].Band]);
+              const unsigned int        qi = bandedElements[e].Column;
+              const CovarianceValueType covElement = covRow[bandedElements[e].Band];
+              const unsigned int        onlyRow = rowsOfColumn[qi];
+              if (onlyRow != sumRow)
+              {
+                if (sumRow < outdim)
+                {
+                  jacjcov[sumRow][pi] = sum;
+                }
+                sumRow = onlyRow;
+                if (onlyRow < outdim)
+                {
+                  sum = jacjcov[onlyRow][pi];
+                }
+              }
+              if (onlyRow < outdim)
+              {
+                sum += jacj[onlyRow][qi] * covElement;
+              }
+              else
+              {
+                addToJacjcov(pi, qi, covElement);
+              }
+            }
+            if (sumRow < outdim)
+            {
+              jacjcov[sumRow][pi] = sum;
             }
           }
         }
