@@ -228,8 +228,9 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
      * Possibly apply scaling afterwards.
      *
      * An element of C is the sum of what the samples give it, taken in their order. The rows of C
-     * are shared out between the threads: each one walks all the samples, in order, and sums the
-     * rows that are its own, so that an element is summed as it is on one thread.
+     * are shared out between the threads, a range of them each: a thread walks all the samples, in order,
+     * and sums the rows that are its own, so that an element is summed as it is on one thread. A sample
+     * that is zero in the range of a thread costs it a Jacobian.
      */
     const auto          threader = MultiThreaderBase::New();
     const SizeValueType numberOfOwners = threader->GetNumberOfWorkUnits();
@@ -245,7 +246,11 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
         /** J'J of the samples in a row that have the same nonzero Jacobian indices: the rows of this thread. */
         CovarianceMatrixType jactjac(sizejacind, sizejacind, 0.0);
 
-        /** Where the parameters of this thread are among the nonzero Jacobian indices. */
+        /** The parameters of this thread, [ firstOwn, endOwn [, and where they are among the nonzero Jacobian
+         * indices.
+         */
+        const SizeValueType       firstOwn = owner * numberOfParameters / numberOfOwners;
+        const SizeValueType       endOwn = (owner + 1) * numberOfParameters / numberOfOwners;
         std::vector<unsigned int> own;
 
         /** The columns of the Jacobian that share a nonzero row with a column, from the rows in which each
@@ -315,6 +320,10 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
 
         /** Update covariance matrix. */
         const auto updateCovariance = [&] {
+          if (own.empty())
+          {
+            return;
+          }
           sharingOfSum.Update();
           for (const unsigned int pi : own)
           {
@@ -362,20 +371,24 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
           /** With the indices of the sample before, J_j^T J_j adds to the sum; with others, the sum goes
            * to the covariance matrix and starts again.
            */
-          const bool sameIndices = nzji == prevjacind;
-          if (!sameIndices)
+          if (nzji != prevjacind)
           {
             updateCovariance();
             prevjacind = nzji;
-            ascending = std::adjacent_find(nzji.begin(), nzji.end(), std::greater_equal<>()) == nzji.end();
             own.clear();
             for (unsigned int pi = 0; pi < sizejacind; ++pi)
             {
-              if (static_cast<unsigned int>(nzji[pi]) % static_cast<unsigned int>(numberOfOwners) == owner)
+              if (firstOwn <= nzji[pi] && nzji[pi] < endOwn)
               {
                 own.push_back(pi);
               }
             }
+            ascending =
+              !own.empty() && std::adjacent_find(nzji.begin(), nzji.end(), std::greater_equal<>()) == nzji.end();
+          }
+          if (own.empty())
+          {
+            continue;
           }
           findRowsOfColumns(jacj, sharing.RowsOfColumn);
           for (unsigned int c = 0; c < sizejacind; ++c)
