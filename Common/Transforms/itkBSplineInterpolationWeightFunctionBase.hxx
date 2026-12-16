@@ -98,16 +98,27 @@ BSplineInterpolationWeightFunctionBase<TCoordinate, VSpaceDimension, VSplineOrde
   OneDWeightsType weights1D;
   this->Compute1DWeights(cindex, startIndex, weights1D);
 
-  /** Compute the vector of weights. */
-  for (unsigned int k = 0; k < NumberOfWeights; ++k)
+  /** Compute the vector of weights: the weight of a point of the support is the product of its 1D weights,
+   * axis after axis. The products over the first axes are those of the points that differ along the next
+   * one: they are computed once, and the support is filled from its end, so that they are read before
+   * they are replaced.
+   */
+  constexpr unsigned int length = VSplineOrder + 1;
+  for (unsigned int i = 0; i < length; ++i)
   {
-    double     tmp1 = 1.0;
-    const auto tmp2 = m_OffsetToIndexTable[k];
-    for (unsigned int j = 0; j < SpaceDimension; ++j)
+    weights[i] = weights1D[0][i];
+  }
+  unsigned int numberOfProducts = length;
+  for (unsigned int j = 1; j < SpaceDimension; ++j)
+  {
+    for (unsigned int i = length; i-- > 0;)
     {
-      tmp1 *= weights1D[j][tmp2[j]];
+      for (unsigned int k = 0; k < numberOfProducts; ++k)
+      {
+        weights[i * numberOfProducts + k] = weights[k] * weights1D[j][i];
+      }
     }
-    weights[k] = tmp1;
+    numberOfProducts *= length;
   }
 
   return weights;
