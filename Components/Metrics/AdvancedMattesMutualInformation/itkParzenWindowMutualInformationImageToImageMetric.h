@@ -265,14 +265,17 @@ private:
   void
   ComputeDerivativeLowMemory(DerivativeType & derivative) const;
 
-  /** Helper function to update the derivative for the low memory variant. */
+  /** Helper function to update the derivative for the low memory variant. Marks the blocks of the derivative
+   * that it writes in derivativeBlocks, unless that is null.
+   */
   void
   UpdateDerivativeLowMemory(const RealType                     fixedImageValue,
                             const RealType                     movingImageValue,
                             const DerivativeType &             imageJacobian,
                             const NonZeroJacobianIndicesType & nzji,
                             DerivativeType &                   derivative,
-                            PDFValueType * const               parzenValues) const;
+                            PDFValueType * const               parzenValues,
+                            unsigned char * const              derivativeBlocks = nullptr) const;
 
   /** Helper function to compute m_PRatioArray in case of low memory consumption. */
   void

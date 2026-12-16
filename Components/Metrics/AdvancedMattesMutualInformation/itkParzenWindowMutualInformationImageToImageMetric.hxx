@@ -401,6 +401,15 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Comp
     return this->ComputeDerivativeLowMemorySingleThreaded(derivative);
   }
 
+  /** The threads mark the blocks of their derivative that they write when the samples write few of the elements
+   * that are accumulated, the parameters of each thread: eight times fewer, as marking has a cost of its own.
+   * The preconditioning writes them all.
+   */
+  const SizeValueType nnzji = Superclass::m_AdvancedTransform->GetNumberOfNonZeroJacobianIndices();
+  Superclass::MarkDerivativeBlocks(!this->GetUseJacobianPreconditioning() && nnzji < this->GetNumberOfParameters() &&
+                                   8 * this->GetImageSampler()->GetOutput()->Size() * nnzji <
+                                     Self::GetNumberOfWorkUnits() * this->GetNumberOfParameters());
+
   /** Launch multi-threading derivative computation. */
   this->LaunchComputeDerivativeLowMemoryThreaderCallback();
 
@@ -429,7 +438,10 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Thre
    * InitializeThreadingParameters(), and at the end of each iteration in
    * AfterThreadedGetValueAndDerivative() and the accumulate functions.
    */
-  DerivativeType & derivative = Superclass::m_GetValueAndDerivativePerThreadVariables[threadId].st_Derivative;
+  auto &                perThread = Superclass::m_GetValueAndDerivativePerThreadVariables[threadId];
+  DerivativeType &      derivative = perThread.st_Derivative;
+  unsigned char * const derivativeBlocks =
+    perThread.st_DerivativeBlocks.empty() ? nullptr : perThread.st_DerivativeBlocks.data();
 
   /** Declare and allocate arrays for Jacobian preconditioning. */
   DerivativeType jacobianPreconditioner, preconditioningDivisor;
@@ -536,7 +548,7 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Thre
 
       /** Compute this sample's contribution to the joint distributions. */
       this->UpdateDerivativeLowMemory(
-        fixedImageValue, movingImageValue, imageJacobian, nzji, derivative, parzenValues.get());
+        fixedImageValue, movingImageValue, imageJacobian, nzji, derivative, parzenValues.get(), derivativeBlocks);
 
     } // end sampleOk
   } // end loop over sample container
@@ -711,7 +723,8 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Upda
   const DerivativeType &             imageJacobian,
   const NonZeroJacobianIndicesType & nzji,
   DerivativeType &                   derivative,
-  PDFValueType * const               parzenValues) const
+  PDFValueType * const               parzenValues,
+  unsigned char * const              derivativeBlocks) const
 {
   /** In this function we need to do (see eq. 24 of Thevenaz [3]):
    *      derivative -= constant * imageJacobian *
@@ -774,6 +787,8 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Upda
   /** Now compute derivative -= sum * imageJacobian. */
   if (nzji.size() == numberOfParameters)
   {
+    assert(derivativeBlocks == nullptr);
+
     /** Loop over all Jacobians. */
     for (unsigned int mu = 0; mu < numberOfParameters; ++mu)
     {
@@ -787,6 +802,10 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Upda
     {
       const unsigned int mu = nzji[i];
       derivative[mu] += static_cast<DerivativeValueType>(imageJacobian[i] * sum);
+      if (derivativeBlocks != nullptr)
+      {
+        derivativeBlocks[mu >> Superclass::DerivativeBlockShift] = 1;
+      }
     }
   }
 

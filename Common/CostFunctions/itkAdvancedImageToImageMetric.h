@@ -470,7 +470,33 @@ protected:
     SizeValueType  st_NumberOfPixelsCounted;
     MeasureType    st_Value;
     DerivativeType st_Derivative;
+    /** For a thread that marks them, the blocks of st_Derivative that it has written: AccumulateDerivatives
+     * reads those only. Empty otherwise.
+     */
+    std::vector<unsigned char> st_DerivativeBlocks;
   };
+
+  /** The base 2 logarithm of the number of elements of a block of st_Derivative: a cache line. */
+  static constexpr unsigned int DerivativeBlockShift{ 3 };
+
+  /** Makes the threads mark the blocks of their derivative that they write, or not. Marking pays when the
+   * threads together write few of the elements that AccumulateDerivatives would read: those of the samples,
+   * against the number of parameters a thread.
+   */
+  void
+  MarkDerivativeBlocks(const bool mark) const
+  {
+    const SizeValueType numberOfBlocks =
+      mark ? ((this->GetNumberOfParameters() + (1u << DerivativeBlockShift) - 1) >> DerivativeBlockShift) : 0;
+    for (ThreadIdType i = 0; i < m_GetValueAndDerivativePerThreadVariablesSize; ++i)
+    {
+      if (auto & blocks = m_GetValueAndDerivativePerThreadVariables[i].st_DerivativeBlocks;
+          blocks.size() != numberOfBlocks)
+      {
+        blocks.assign(numberOfBlocks, 0);
+      }
+    }
+  }
   itkPadStruct(ITK_CACHE_LINE_ALIGNMENT,
                GetValueAndDerivativePerThreadStruct,
                PaddedGetValueAndDerivativePerThreadStruct);
