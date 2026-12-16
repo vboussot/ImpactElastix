@@ -42,6 +42,8 @@ AdaptiveStochasticGradientDescentOptimizer::UpdateCurrentTime()
 
   if (this->m_UseAdaptiveStepSizes)
   {
+    const DerivativeType & gradient = this->GetGradient();
+
     if (this->GetCurrentIteration() > 0)
     {
       /** Make sigmoid function
@@ -54,14 +56,21 @@ AdaptiveStochasticGradientDescentOptimizer::UpdateCurrentTime()
       const double beta = this->GetSigmoidScale() * std::log(-this->GetSigmoidMax() / this->GetSigmoidMin());
       sigmoid.SetBeta(beta);
 
-      /** Formula (2) in Cruz */
-      const double inprod = inner_product(this->m_PreviousGradient, this->GetGradient());
+      /** Formula (2) in Cruz. The same pass saves the gradient for the next iteration. */
+      const SizeValueType numberOfParameters = gradient.size();
+      double              inprod = 0.0;
+      for (SizeValueType j = 0; j < numberOfParameters; ++j)
+      {
+        inprod += m_PreviousGradient[j] * gradient[j];
+        m_PreviousGradient[j] = gradient[j];
+      }
       this->m_CurrentTime += sigmoid(-inprod);
       this->m_CurrentTime = std::max(0.0, this->m_CurrentTime);
     }
-
-    /** Save for next iteration */
-    this->m_PreviousGradient = this->GetGradient();
+    else
+    {
+      m_PreviousGradient = gradient;
+    }
   }
   else
   {
