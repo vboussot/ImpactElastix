@@ -955,6 +955,7 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ComputePDFs(
   if (!Superclass::m_UseMultiThread)
   {
     m_MappedPoints.clear();
+    m_MovingImageSamples.clear();
     return this->ComputePDFsSingleThreaded(parameters);
   }
 
@@ -972,7 +973,9 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ComputePDFs(
    * - Now you can call GetValueAndDerivative multi-threaded.
    */
   this->BeforeThreadedGetValueAndDerivative(parameters);
-  m_MappedPoints.resize(derivativeFollows ? this->GetImageSampler()->GetOutput()->Size() : 0);
+  const size_t numberOfSamples = derivativeFollows ? this->GetImageSampler()->GetOutput()->Size() : 0;
+  m_MovingImageSamples.resize(this->MovingImageValueIsTheSameWithItsDerivative() ? numberOfSamples : 0);
+  m_MappedPoints.resize(m_MovingImageSamples.empty() ? numberOfSamples : 0);
 
   // Set up threader and launch multi-threaded JointPDF computation:
   this->m_Threader->SetSingleMethodAndExecute(
@@ -1009,11 +1012,13 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ThreadedComp
 
   /** Loop over sample container and compute contribution of each sample to pdfs. */
   const auto * const firstSample = this->GetImageSampler()->GetOutput()->CastToSTLConstContainer().data();
+  const bool         keepsMovingImage = !m_MovingImageSamples.empty();
   for (const auto & sample : this->Superclass::GetRangeOfSamples(threadId))
   {
     /** Read fixed coordinates and initialize some variables. */
     const FixedImagePointType & fixedPoint = sample.m_ImageCoordinates;
     RealType                    movingImageValue;
+    MovingImageDerivativeType   movingImageDerivative;
 
     /** Transform point, and keep it when the next pass over the samples takes it. */
     const MovingImagePointType mappedPoint = this->TransformPoint(fixedPoint);
@@ -1030,7 +1035,18 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ThreadedComp
      */
     if (sampleOk)
     {
-      sampleOk = this->FastEvaluateMovingImageValueAndDerivative(mappedPoint, movingImageValue, nullptr, threadId);
+      sampleOk = this->FastEvaluateMovingImageValueAndDerivative(
+        mappedPoint, movingImageValue, keepsMovingImage ? &movingImageDerivative : nullptr, threadId);
+    }
+    if (keepsMovingImage)
+    {
+      MovingImageSample & kept = m_MovingImageSamples[&sample - firstSample];
+      kept.m_IsValid = sampleOk;
+      if (sampleOk)
+      {
+        kept.m_Value = movingImageValue;
+        kept.m_Derivative = movingImageDerivative;
+      }
     }
 
     if (sampleOk)

@@ -447,6 +447,8 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Thre
   /** The samples are those ComputePDFs() transformed, with the same parameters: their mapped points are its own. */
   const auto & samples = this->GetImageSampler()->GetOutput()->CastToSTLConstContainer();
   const bool   mapped = Superclass::m_MappedPoints.size() == samples.size();
+  /** And the moving image at these points, when it kept it. */
+  const bool keptMovingImage = Superclass::m_MovingImageSamples.size() == samples.size();
 
   /** Loop over sample container and compute contribution of each sample to pdfs. */
   for (const auto & sample : this->Superclass::GetRangeOfSamples(threadId))
@@ -456,20 +458,34 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Thre
     RealType                    movingImageValue;
     MovingImageDerivativeType   movingImageDerivative;
 
-    /** Transform point. */
-    const MovingImagePointType mappedPoint =
-      mapped ? Superclass::m_MappedPoints[&sample - samples.data()] : this->TransformPoint(fixedPoint);
-
-    /** Check if the point is inside the moving mask. */
-    bool sampleOk = this->IsInsideMovingMask(mappedPoint);
-
-    /** Compute the moving image value, its derivative, and check
-     * if the point is inside the moving image buffer.
-     */
-    if (sampleOk)
+    bool sampleOk;
+    if (keptMovingImage)
     {
-      sampleOk = this->FastEvaluateMovingImageValueAndDerivative(
-        mappedPoint, movingImageValue, &movingImageDerivative, threadId);
+      const auto & kept = Superclass::m_MovingImageSamples[&sample - samples.data()];
+      sampleOk = kept.m_IsValid;
+      if (sampleOk)
+      {
+        movingImageValue = kept.m_Value;
+        movingImageDerivative = kept.m_Derivative;
+      }
+    }
+    else
+    {
+      /** Transform point. */
+      const MovingImagePointType mappedPoint =
+        mapped ? Superclass::m_MappedPoints[&sample - samples.data()] : this->TransformPoint(fixedPoint);
+
+      /** Check if the point is inside the moving mask. */
+      sampleOk = this->IsInsideMovingMask(mappedPoint);
+
+      /** Compute the moving image value, its derivative, and check
+       * if the point is inside the moving image buffer.
+       */
+      if (sampleOk)
+      {
+        sampleOk = this->FastEvaluateMovingImageValueAndDerivative(
+          mappedPoint, movingImageValue, &movingImageDerivative, threadId);
+      }
     }
 
     if (sampleOk)

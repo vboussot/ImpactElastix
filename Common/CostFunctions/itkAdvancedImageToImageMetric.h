@@ -525,6 +525,15 @@ protected:
     return EvaluateMovingImageValueAndDerivativeWithOptionalThreadId(mappedPoint, movingImageValue, gradient);
   }
 
+  /** Whether the moving image has the same value when its derivative is asked with it: a linear
+   * interpolator computes that value another way.
+   */
+  bool
+  MovingImageValueIsTheSameWithItsDerivative() const
+  {
+    return m_LinearInterpolator == nullptr || Superclass::m_ComputeGradient;
+  }
+
   /* A faster version of `EvaluateMovingImageValueAndDerivative`: Non-virtual, using multithreading, and doing less
    * dynamic memory allocation/decallocation operations, internally. */
   bool

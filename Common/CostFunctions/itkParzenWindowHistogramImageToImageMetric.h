@@ -276,21 +276,32 @@ protected:
    * computes the derivative follows, over the same samples with the same parameters; empty otherwise.
    */
   mutable std::vector<MovingImagePointType> m_MappedPoints{};
-  mutable MarginalPDFType                   m_MovingImageMarginalPDF{};
-  JointPDFPointer                           m_JointPDF{ nullptr };
-  JointPDFDerivativesPointer                m_JointPDFDerivatives{ nullptr };
-  JointPDFDerivativesPointer                m_IncrementalJointPDFRight{};
-  JointPDFDerivativesPointer                m_IncrementalJointPDFLeft{};
-  IncrementalMarginalPDFPointer             m_FixedIncrementalMarginalPDFRight{ nullptr };
-  IncrementalMarginalPDFPointer             m_MovingIncrementalMarginalPDFRight{ nullptr };
-  IncrementalMarginalPDFPointer             m_FixedIncrementalMarginalPDFLeft{ nullptr };
-  IncrementalMarginalPDFPointer             m_MovingIncrementalMarginalPDFLeft{ nullptr };
-  double                                    m_MovingImageNormalizedMin{ 0.0 };
-  double                                    m_FixedImageNormalizedMin{ 0.0 };
-  double                                    m_FixedImageBinSize{ 0.0 };
-  double                                    m_MovingImageBinSize{ 0.0 };
-  double                                    m_FixedParzenTermToIndexOffset{ 0.5 };
-  double                                    m_MovingParzenTermToIndexOffset{ -1.0 };
+
+  /** The moving image at each mapped point, kept with them when the pass that follows wants its derivative:
+   * whether the point is inside the mask and the buffer, then the value and its derivative. Empty otherwise.
+   */
+  struct MovingImageSample
+  {
+    bool                      m_IsValid;
+    RealType                  m_Value;
+    MovingImageDerivativeType m_Derivative;
+  };
+  mutable std::vector<MovingImageSample> m_MovingImageSamples{};
+  mutable MarginalPDFType                m_MovingImageMarginalPDF{};
+  JointPDFPointer                        m_JointPDF{ nullptr };
+  JointPDFDerivativesPointer             m_JointPDFDerivatives{ nullptr };
+  JointPDFDerivativesPointer             m_IncrementalJointPDFRight{};
+  JointPDFDerivativesPointer             m_IncrementalJointPDFLeft{};
+  IncrementalMarginalPDFPointer          m_FixedIncrementalMarginalPDFRight{ nullptr };
+  IncrementalMarginalPDFPointer          m_MovingIncrementalMarginalPDFRight{ nullptr };
+  IncrementalMarginalPDFPointer          m_FixedIncrementalMarginalPDFLeft{ nullptr };
+  IncrementalMarginalPDFPointer          m_MovingIncrementalMarginalPDFLeft{ nullptr };
+  double                                 m_MovingImageNormalizedMin{ 0.0 };
+  double                                 m_FixedImageNormalizedMin{ 0.0 };
+  double                                 m_FixedImageBinSize{ 0.0 };
+  double                                 m_MovingImageBinSize{ 0.0 };
+  double                                 m_FixedParzenTermToIndexOffset{ 0.5 };
+  double                                 m_MovingParzenTermToIndexOffset{ -1.0 };
 
   /** Kernels for computing Parzen histograms and derivatives. */
   KernelFunctionPointer m_FixedKernel{ nullptr };
