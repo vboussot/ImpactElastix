@@ -242,7 +242,7 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::GetV
    * This function contains a loop over the samples.
    * It executes multi-threadedly when m_UseMultiThread == true.
    */
-  this->ComputePDFs(parameters);
+  this->ComputePDFs(parameters, true);
 
   /** Normalize the joint histogram by alpha. */
   Superclass::NormalizeJointPDF(this->m_JointPDF, this->m_Alpha);
@@ -447,6 +447,8 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Thre
   /** The samples are those ComputePDFs() transformed, with the same parameters: their mapped points are its own. */
   const auto & samples = this->GetImageSampler()->GetOutput()->CastToSTLConstContainer();
   const bool   mapped = Superclass::m_MappedPoints.size() == samples.size();
+  /** And the moving image at these points, when it kept it. */
+  const bool keptMovingImage = Superclass::m_MovingImageSamples.size() == samples.size();
 
   /** Loop over sample container and compute contribution of each sample to pdfs. */
   for (const auto & sample : this->Superclass::GetRangeOfSamples(threadId))
@@ -456,24 +458,38 @@ ParzenWindowMutualInformationImageToImageMetric<TFixedImage, TMovingImage>::Thre
     RealType                    movingImageValue;
     MovingImageDerivativeType   movingImageDerivative;
 
-    /** Transform point, and ask for the moving image around the point of a sample ahead. */
-    const MovingImagePointType mappedPoint =
-      mapped ? Superclass::m_MappedPoints[&sample - samples.data()] : this->TransformPoint(fixedPoint);
-    if (const size_t ahead = &sample - samples.data() + 8; mapped && ahead < samples.size())
+    bool sampleOk;
+    if (keptMovingImage)
     {
-      this->PrefetchMovingImage(Superclass::m_MappedPoints[ahead]);
+      const auto & kept = Superclass::m_MovingImageSamples[&sample - samples.data()];
+      sampleOk = kept.m_IsValid;
+      if (sampleOk)
+      {
+        movingImageValue = kept.m_Value;
+        movingImageDerivative = kept.m_Derivative;
+      }
     }
-
-    /** Check if the point is inside the moving mask. */
-    bool sampleOk = this->IsInsideMovingMask(mappedPoint);
-
-    /** Compute the moving image value, its derivative, and check
-     * if the point is inside the moving image buffer.
-     */
-    if (sampleOk)
+    else
     {
-      sampleOk = this->FastEvaluateMovingImageValueAndDerivative(
-        mappedPoint, movingImageValue, &movingImageDerivative, threadId);
+      /** Transform point, and ask for the moving image around the point of a sample ahead. */
+      const MovingImagePointType mappedPoint =
+        mapped ? Superclass::m_MappedPoints[&sample - samples.data()] : this->TransformPoint(fixedPoint);
+      if (const size_t ahead = &sample - samples.data() + 8; mapped && ahead < samples.size())
+      {
+        this->PrefetchMovingImage(Superclass::m_MappedPoints[ahead]);
+      }
+
+      /** Check if the point is inside the moving mask. */
+      sampleOk = this->IsInsideMovingMask(mappedPoint);
+
+      /** Compute the moving image value, its derivative, and check
+       * if the point is inside the moving image buffer.
+       */
+      if (sampleOk)
+      {
+        sampleOk = this->FastEvaluateMovingImageValueAndDerivative(
+          mappedPoint, movingImageValue, &movingImageDerivative, threadId);
+      }
     }
 
     if (sampleOk)

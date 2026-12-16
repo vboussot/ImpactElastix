@@ -276,6 +276,17 @@ protected:
    * the same samples with the same parameters, as the one that computes the derivative; empty otherwise.
    */
   mutable std::vector<MovingImagePointType> m_MappedPoints{};
+
+  /** The moving image at each mapped point, kept with them when the pass that follows wants its derivative:
+   * whether the point is inside the mask and the buffer, then the value and its derivative. Empty otherwise.
+   */
+  struct MovingImageSample
+  {
+    bool                      m_IsValid;
+    RealType                  m_Value;
+    MovingImageDerivativeType m_Derivative;
+  };
+  mutable std::vector<MovingImageSample> m_MovingImageSamples{};
   mutable MarginalPDFType                   m_MovingImageMarginalPDF{};
   JointPDFPointer                           m_JointPDF{ nullptr };
   JointPDFDerivativesPointer                m_JointPDFDerivatives{ nullptr };
@@ -372,7 +383,7 @@ protected:
   ComputePDFsAndIncrementalPDFs(const ParametersType & parameters) const;
 
   void
-  ComputePDFs(const ParametersType & parameters) const;
+  ComputePDFs(const ParametersType & parameters, bool derivativeFollows = false) const;
 
   /** Some initialization functions, called by Initialize. */
   virtual void

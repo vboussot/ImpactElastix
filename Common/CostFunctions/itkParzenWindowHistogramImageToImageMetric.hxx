@@ -948,12 +948,14 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ComputePDFsS
 
 template <typename TFixedImage, typename TMovingImage>
 void
-ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ComputePDFs(const ParametersType & parameters) const
+ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ComputePDFs(const ParametersType & parameters,
+                                                                               const bool derivativeFollows) const
 {
   /** Option for now to still use the single threaded code. */
   if (!Superclass::m_UseMultiThread)
   {
     m_MappedPoints.clear();
+    m_MovingImageSamples.clear();
     return this->ComputePDFsSingleThreaded(parameters);
   }
 
@@ -972,6 +974,8 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ComputePDFs(
    */
   this->BeforeThreadedGetValueAndDerivative(parameters);
   m_MappedPoints.resize(this->GetImageSampler()->GetOutput()->Size());
+  m_MovingImageSamples.resize(
+    derivativeFollows && this->MovingImageValueIsTheSameWithItsDerivative() ? m_MappedPoints.size() : 0);
 
   // Set up threader and launch multi-threaded JointPDF computation:
   this->m_Threader->SetSingleMethodAndExecute(
@@ -1010,10 +1014,12 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ThreadedComp
   const auto * const firstSample = this->GetImageSampler()->GetOutput()->CastToSTLConstContainer().data();
   const auto         samples = this->Superclass::GetRangeOfSamples(threadId);
   auto               transformed = samples.begin();
+  const bool         keepsMovingImage = !m_MovingImageSamples.empty();
   for (auto iterator = samples.begin(); iterator != samples.end(); ++iterator)
   {
-    const auto & sample = *iterator;
-    RealType     movingImageValue;
+    const auto &              sample = *iterator;
+    RealType                  movingImageValue;
+    MovingImageDerivativeType movingImageDerivative;
 
     /** Transform the points of a few samples at a time, keep them for the next pass over the
      * samples, and ask for the moving image around them while the samples before are evaluated.
@@ -1038,7 +1044,18 @@ ParzenWindowHistogramImageToImageMetric<TFixedImage, TMovingImage>::ThreadedComp
      */
     if (sampleOk)
     {
-      sampleOk = this->FastEvaluateMovingImageValueAndDerivative(mappedPoint, movingImageValue, nullptr, threadId);
+      sampleOk = this->FastEvaluateMovingImageValueAndDerivative(
+        mappedPoint, movingImageValue, keepsMovingImage ? &movingImageDerivative : nullptr, threadId);
+    }
+    if (keepsMovingImage)
+    {
+      MovingImageSample & kept = m_MovingImageSamples[&sample - firstSample];
+      kept.m_IsValid = sampleOk;
+      if (sampleOk)
+      {
+        kept.m_Value = movingImageValue;
+        kept.m_Derivative = movingImageDerivative;
+      }
     }
 
     if (sampleOk)
