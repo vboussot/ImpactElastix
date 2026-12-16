@@ -349,14 +349,13 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::Eval
   const WeightsType weights = m_WeightsFunction->Evaluate(cindex, supportIndex);
 
   /** Compute the inner product. */
-  NumberOfParametersType counter = 0;
   for (unsigned int d = 0; d < SpaceDimension; ++d)
   {
     const MovingImageGradientValueType mig = movingImageGradient[d];
-    for (NumberOfParametersType i = 0; i < nnzjiPerDimension; ++i)
+    auto * const                       products = imageJacobian.data_block() + d * nnzjiPerDimension;
+    for (unsigned int i = 0; i < NumberOfWeights; ++i)
     {
-      imageJacobian[counter] = weights[i] * mig;
-      ++counter;
+      products[i] = weights[i] * mig;
     }
   }
 
@@ -1148,27 +1147,29 @@ AdvancedBSplineDeformableTransform<TScalarType, NDimensions, VSplineOrder>::Comp
     const unsigned int  sz = supportRegion.GetSize()[2];
     const unsigned long goy = Superclass::m_GridOffsetTable[1];
     const unsigned long goz = Superclass::m_GridOffsetTable[2];
-    const unsigned long diffxy = goy - sx;
     const unsigned long diffyz = goz - sy * goy;
 
-    /** Loop over the support region and compute the nzji. */
-    unsigned int  localParNum = 0;
+    /** Loop over the support region and compute the nzji of the first dimension, then those of the others. */
+    auto * const  indices = nonZeroJacobianIndices.data();
+    auto *        line = indices;
     unsigned long globalParNum = globalStartNum;
     for (unsigned int z = 0; z < sz; ++z)
     {
       for (unsigned int y = 0; y < sy; ++y)
       {
-        for (unsigned int x = 0; x < sx; ++x)
+        for (unsigned long x = 0; x < sx; ++x)
         {
-          nonZeroJacobianIndices[localParNum] = globalParNum;
-          nonZeroJacobianIndices[localParNum + NumberOfWeights] = globalParNum + parametersPerDim;
-          nonZeroJacobianIndices[localParNum + 2 * NumberOfWeights] = globalParNum + 2 * parametersPerDim;
-          ++localParNum;
-          ++globalParNum;
+          line[x] = globalParNum + x;
         }
-        globalParNum += diffxy;
+        line += sx;
+        globalParNum += goy;
       }
       globalParNum += diffyz;
+    }
+    for (unsigned int i = 0; i < NumberOfWeights; ++i)
+    {
+      indices[i + NumberOfWeights] = indices[i] + parametersPerDim;
+      indices[i + 2 * NumberOfWeights] = indices[i] + 2 * parametersPerDim;
     }
   } // end if SpaceDimension == 3
   else
