@@ -125,11 +125,18 @@ public:
     const std::size_t             bytes = this->CoefficientBytes();
     const unsigned int            order = this->m_SplineOrder;
     // The offset along an axis of a position of the support, kept inside the buffer wherever the point is.
-    const auto offset = [&](const unsigned int n, const unsigned int k) {
-      const double position = std::floor(x[n] + (order & 1 ? 0.0 : 0.5)) - order / 2 - region.GetIndex(n) + k;
+    OffsetValueType offsets[Dimension][6]; // An order of 5 at most.
+    for (unsigned int n = 0; n < Dimension; ++n)
+    {
+      const double first = std::floor(x[n] + (order & 1 ? 0.0 : 0.5)) - order / 2 - region.GetIndex(n);
       const double last = static_cast<double>(region.GetSize(n) - 1);
-      return static_cast<OffsetValueType>(position > 0.0 ? std::min(position, last) : 0.0) * strides[n];
-    };
+      for (unsigned int k = 0; k <= order; ++k)
+      {
+        const double position = first + k;
+        offsets[n][k] = static_cast<OffsetValueType>(position > 0.0 ? std::min(position, last) : 0.0) * strides[n];
+      }
+    }
+    const auto offset = [&](const unsigned int n, const unsigned int k) { return offsets[n][k]; };
     // Both ends of each line of the support along the first axis.
     unsigned int position[Dimension]{};
     while (true)
