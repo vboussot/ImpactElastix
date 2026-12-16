@@ -307,6 +307,13 @@ protected:
   const WeightsFunctionPointer     m_WeightsFunction{ WeightsFunctionType::New() };
   DerivativeWeightsFunctionPointer m_DerivativeWeightsFunctions[NDimensions]{};
 
+  /** Copies the coefficients under the support region that starts at an index, a dimension after the
+   * other, in the order an iterator over the region reads them.
+   */
+  void
+  CopySupportCoefficients(const IndexType &                                                               supportIndex,
+                          std::array<typename WeightsType::ValueType, NumberOfWeights * SpaceDimension> & coeffs) const;
+
 private:
   SODerivativeWeightsFunctionPointer m_SODerivativeWeightsFunctions[NDimensions][NDimensions]{};
 
