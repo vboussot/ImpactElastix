@@ -130,6 +130,7 @@ AdvancedImageToImageMetric<TFixedImage, TMovingImage>::InitializeThreadingParame
     m_GetValueAndDerivativePerThreadVariables[i].st_Value = MeasureType{};
     m_GetValueAndDerivativePerThreadVariables[i].st_Derivative.SetSize(this->GetNumberOfParameters());
     m_GetValueAndDerivativePerThreadVariables[i].st_Derivative.Fill(0.0);
+    m_GetValueAndDerivativePerThreadVariables[i].st_DerivativeBlocks.clear();
   }
 
 } // end InitializeThreadingParameters()
@@ -734,27 +735,51 @@ AdvancedImageToImageMetric<TFixedImage, TMovingImage>::AccumulateDerivativesThre
   assert(userData.st_Metric);
   Self & metric = *(userData.st_Metric);
 
-  const unsigned int numPar = metric.GetNumberOfParameters();
-  const auto         subSize =
-    static_cast<unsigned int>(std::ceil(static_cast<double>(numPar) / static_cast<double>(nrOfThreads)));
-  const unsigned int jmin = threadID * subSize;
+  /** The range of this thread, [ jmin, jmax [, is made of whole blocks of the derivative. */
+  constexpr unsigned int blockLength = 1u << DerivativeBlockShift;
+  const unsigned int     numPar = metric.GetNumberOfParameters();
+  const unsigned int     subSize =
+    (static_cast<unsigned int>(std::ceil(static_cast<double>(numPar) / static_cast<double>(nrOfThreads))) +
+     blockLength - 1) /
+    blockLength * blockLength;
+  const unsigned int jmin = std::min(threadID * subSize, numPar);
   const unsigned int jmax = std::min((threadID + 1) * subSize, numPar);
 
   /** This thread accumulates all sub-derivatives into a single one, for the
-   * range [ jmin, jmax [. Additionally, the sub-derivatives are reset.
+   * range [ jmin, jmax [, a block after the other. Additionally, the sub-derivatives are reset.
+   * A block that a thread has not marked is zero: it would add nothing.
    */
-  const DerivativeValueType normalization = 1.0 / userData.st_NormalizationFactor;
-  for (unsigned int j = jmin; j < jmax; ++j)
+  const DerivativeValueType   normalization = 1.0 / userData.st_NormalizationFactor;
+  DerivativeValueType * const derivative = userData.st_DerivativePointer;
+  for (unsigned int blockBegin = jmin; blockBegin < jmax; blockBegin += blockLength)
   {
-    DerivativeValueType sum{};
+    const unsigned int blockEnd = std::min(blockBegin + blockLength, jmax);
+    std::fill(derivative + blockBegin, derivative + blockEnd, DerivativeValueType{});
     for (ThreadIdType i = 0; i < nrOfThreads; ++i)
     {
-      sum += metric.m_GetValueAndDerivativePerThreadVariables[i].st_Derivative[j];
+      auto & perThread = metric.m_GetValueAndDerivativePerThreadVariables[i];
+      if (!perThread.st_DerivativeBlocks.empty())
+      {
+        unsigned char & isWritten = perThread.st_DerivativeBlocks[blockBegin >> DerivativeBlockShift];
+        if (!isWritten)
+        {
+          continue;
+        }
+        isWritten = 0;
+      }
+      DerivativeValueType * const subDerivative = perThread.st_Derivative.data_block();
+      for (unsigned int j = blockBegin; j < blockEnd; ++j)
+      {
+        derivative[j] += subDerivative[j];
 
-      /** Reset this variable for the next iteration. */
-      metric.m_GetValueAndDerivativePerThreadVariables[i].st_Derivative[j] = 0.0;
+        /** Reset this variable for the next iteration. */
+        subDerivative[j] = 0.0;
+      }
     }
-    userData.st_DerivativePointer[j] = sum * normalization;
+    for (unsigned int j = blockBegin; j < blockEnd; ++j)
+    {
+      derivative[j] *= normalization;
+    }
   }
 
   return ITK_THREAD_RETURN_DEFAULT_VALUE;
