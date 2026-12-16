@@ -81,11 +81,6 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   const NumberOfParametersType sizejacind = m_Transform->GetNumberOfNonZeroJacobianIndices();
   NonZeroJacobianIndicesType   jacind(sizejacind);
 
-  /** A transform may leave the Jacobian of a sample as it is, off the grid of a B-spline: the Jacobian
-   * of that sample is then the one of the sample before it. Each loop over the samples starts with
-   * the Jacobian the loop before it leaves, and walks the samples in their order.
-   */
-  JacobianType prevjacj(outdim, sizejacind, 0.0);
   assert((sizejacind > 0) && (jacind.front() == 0));
 
   /** The rows of a Jacobian in which each of its columns is not zero, one bit a row. Two columns that share
@@ -141,6 +136,8 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
      */
     unsigned int              onezero = 0;
     std::vector<unsigned int> rowsOfColumn(sizejacind);
+    /** A B-spline transform writes the nonzero blocks of its Jacobian only: the others are zero from here. */
+    JacobianType jacj(outdim, sizejacind, 0.0);
     for (unsigned int s = 0; s < m_NumberOfBandStructureSamples; ++s)
     {
       /** Semi-randomly get some samples from the sample container. */
@@ -149,7 +146,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
 
       /** Read fixed coordinates and get Jacobian J_j. */
       const FixedImagePointType & point = samples[samplenr].m_ImageCoordinates;
-      m_Transform->GetJacobian(point, prevjacj, jacind);
+      m_Transform->GetJacobian(point, jacj, jacind);
 
       /** Skip invalid Jacobians in the beginning, if any. */
       if (sizejacind > 1 && jacind[0] == jacind[1])
@@ -158,7 +155,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
       }
 
       /** Fill the histogram of parameter nr differences, of the elements of J'J that are not zero. */
-      findRowsOfColumns(prevjacj, rowsOfColumn);
+      findRowsOfColumns(jacj, rowsOfColumn);
       for (unsigned int i = 0; i < sizejacind; ++i)
       {
         const int jacindi = static_cast<int>(jacind[i]);
@@ -212,9 +209,6 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   vnl_sparse_matrix<CovarianceValueType> cov(numberOfParameters, numberOfParameters);
   DiagCovarianceMatrixType               diagcov(numberOfParameters, 0.0);
 
-  /** The Jacobian the samples of term 1 leave. */
-  JacobianType prevjacjOfMaxima;
-
   /** Initialize band matrix. */
   CovarianceMatrixType bandcov(numberOfParameters, bandcovsize, 0.0);
 
@@ -243,7 +237,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
       0,
       numberOfOwners,
       [&](const SizeValueType owner) {
-        JacobianType               jacj(prevjacj);
+        JacobianType               jacj(outdim, sizejacind, 0.0);
         NonZeroJacobianIndicesType nzji(sizejacind);
         /** The indices of no sample: the first sample starts a sum. */
         NonZeroJacobianIndicesType prevjacind(sizejacind, numberOfParameters);
@@ -422,12 +416,6 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
 
         /** Update covariance matrix once again to include last jactjac updates. */
         updateCovariance();
-
-        if (owner == 0)
-        {
-          prevjacjOfMaxima = jacj;
-        }
-
       },
       nullptr);
 
@@ -498,8 +486,9 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   for (unsigned int p = 0; p < numberOfParameters; ++p)
   {
     // Do cov.get(p, p) instead of cov(p, p) to avoid creation of an entry that just has zero.
-    const CovarianceValueType covpp =
-      !banded ? cov.get(p, p) : bandcovMap[0] < bandcovsize ? bandcov[p][bandcovMap[0]] : 0.0;
+    const CovarianceValueType covpp = !banded                       ? cov.get(p, p)
+                                      : bandcovMap[0] < bandcovsize ? bandcov[p][bandcovMap[0]]
+                                                                    : 0.0;
     TrC += covpp;
     diagcov[p] = covpp;
   }
@@ -537,8 +526,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   const double sqrt2 = std::sqrt(2.0);
 
   /** A maximum does not depend on the order it is taken in: the samples are shared out between the
-   * threads, each with its own workspace. A thread walks the samples before its own for the
-   * Jacobian they leave.
+   * threads, each with its own workspace.
    */
   const auto          threader = MultiThreaderBase::New();
   const SizeValueType numberOfChunks = threader->GetNumberOfWorkUnits();
@@ -548,7 +536,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
     0,
     numberOfChunks,
     [&](const SizeValueType chunk) {
-      JacobianType               jacj(prevjacjOfMaxima);
+      JacobianType               jacj(outdim, sizejacind, 0.0);
       NonZeroJacobianIndicesType nzji(sizejacind);
       JacobianType               jacjjacj(outdim, outdim);
       JacobianType               jacjcov(outdim, sizejacind);
@@ -578,7 +566,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
 
       const SizeValueType begin = chunk * nrofsamples / numberOfChunks;
       const SizeValueType end = (chunk + 1) * nrofsamples / numberOfChunks;
-      for (SizeValueType s = 0; s < end; ++s)
+      for (SizeValueType s = begin; s < end; ++s)
       {
         /** Read fixed coordinates and get Jacobian. */
         const FixedImagePointType & point = samples[s].m_ImageCoordinates;
@@ -592,10 +580,6 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
             const unsigned int p = nzji[pi];
             jacj.scale_column(pi, 1.0 / m_Scales[p]);
           }
-        }
-        if (s < begin)
-        {
-          continue;
         }
 
         /** Compute 1st part of JJ: ||J_j||_F^2. */
@@ -630,20 +614,21 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
         }
 
         /** Adds an element of the covariance matrix, of a column of the sample, to J_j C. */
-        const auto addToJacjcov = [&](const unsigned int pi, const unsigned int qi, const CovarianceValueType covElement) {
-          if (const unsigned int onlyRow = rowsOfColumn[qi]; onlyRow < outdim)
-          {
-            /** The other rows of this column are zero: they add nothing. */
-            jacjcov[onlyRow][pi] += jacj[onlyRow][qi] * covElement;
-          }
-          else
-          {
-            for (unsigned int dx = 0; dx < outdim; ++dx)
+        const auto addToJacjcov =
+          [&](const unsigned int pi, const unsigned int qi, const CovarianceValueType covElement) {
+            if (const unsigned int onlyRow = rowsOfColumn[qi]; onlyRow < outdim)
             {
-              jacjcov[dx][pi] += jacj[dx][qi] * covElement;
-            } // dx
-          }
-        };
+              /** The other rows of this column are zero: they add nothing. */
+              jacjcov[onlyRow][pi] += jacj[onlyRow][qi] * covElement;
+            }
+            else
+            {
+              for (unsigned int dx = 0; dx < outdim; ++dx)
+              {
+                jacjcov[dx][pi] += jacj[dx][qi] * covElement;
+              } // dx
+            }
+          };
 
         if (banded)
         {
