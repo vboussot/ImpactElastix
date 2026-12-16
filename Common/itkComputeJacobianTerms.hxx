@@ -28,6 +28,7 @@
 #include <itkMultiThreaderBase.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <functional> // For greater_equal.
 #include <limits>
@@ -78,8 +79,8 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
 
   /** Variables for nonzerojacobian indices and the Jacobian. */
   const NumberOfParametersType sizejacind = m_Transform->GetNumberOfNonZeroJacobianIndices();
-  JacobianType                 jacj(outdim, sizejacind, 0.0);
   NonZeroJacobianIndicesType   jacind(sizejacind);
+
   assert((sizejacind > 0) && (jacind.front() == 0));
 
   /** The rows of a Jacobian in which each of its columns is not zero, one bit a row. Two columns that share
@@ -135,6 +136,8 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
      */
     unsigned int              onezero = 0;
     std::vector<unsigned int> rowsOfColumn(sizejacind);
+    /** A B-spline transform writes the nonzero blocks of its Jacobian only: the others are zero from here. */
+    JacobianType jacj(outdim, sizejacind, 0.0);
     for (unsigned int s = 0; s < m_NumberOfBandStructureSamples; ++s)
     {
       /** Semi-randomly get some samples from the sample container. */
@@ -206,9 +209,16 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   vnl_sparse_matrix<CovarianceValueType> cov(numberOfParameters, numberOfParameters);
   DiagCovarianceMatrixType               diagcov(numberOfParameters, 0.0);
 
+  /** Initialize band matrix. */
+  CovarianceMatrixType bandcov(numberOfParameters, bandcovsize, 0.0);
+
+  /** Whether an element of the covariance matrix lies outside the bands. Otherwise the matrix stays in its
+   * bands, where an element is read at once: the sparse matrix, of which a row is walked to find the
+   * elements of a sample, is neither built nor read.
+   */
+  std::atomic<bool> outsideBands{ false };
+
   {
-    /** Initialize band matrix. */
-    CovarianceMatrixType bandcov(numberOfParameters, bandcovsize, 0.0);
 
     /**
      *    TERM 1
@@ -327,6 +337,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
                   }
                   else
                   {
+                    outsideBands = true;
                     cov(p, q) += tempval;
                   }
                 }
@@ -405,28 +416,58 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
 
         /** Update covariance matrix once again to include last jactjac updates. */
         updateCovariance();
+      },
+      nullptr);
 
-        /** Copy the bandmatrix into the sparse matrix.
-         * \todo: perhaps work further with this bandmatrix instead.
-         */
-        for (unsigned int p = owner; p < numberOfParameters; p += numberOfOwners)
+    /** The elements the sparse matrix does not hold are zero in the bands; or the bands go to the sparse matrix. */
+    threader->ParallelizeArray(
+      0,
+      numberOfParameters,
+      [&](const SizeValueType p) {
+        for (unsigned int b = 0; b < bandcovsize; ++b)
         {
-          for (unsigned int b = 0; b < bandcovsize; ++b)
+          const double tempval = bandcov[p][b];
+          if (!(std::abs(tempval) > 1e-14))
           {
-            const double tempval = bandcov[p][b];
-            if (std::abs(tempval) > 1e-14)
-            {
-              const unsigned int q = p + bandcovMap2[b];
-              cov(p, q) = tempval;
-            }
+            bandcov[p][b] = 0.0;
+          }
+          else if (outsideBands)
+          {
+            cov(p, p + bandcovMap2[b]) = tempval;
           }
         }
       },
       nullptr);
-  } // End of scope of `bandcov`.
+  }
+  /** A matrix of no band has no row to read. */
+  const bool banded = bandcovsize != 0 && !outsideBands;
+  if (!banded)
+  {
+    bandcov.clear();
+  }
+
+  /** The bands, in the order of their columns in a row. */
+  std::vector<unsigned int> bandsInOrder(bandcovsize);
+  std::iota(bandsInOrder.begin(), bandsInOrder.end(), 0u);
+  std::sort(bandsInOrder.begin(), bandsInOrder.end(), [&bandcovMap2](const unsigned int a, const unsigned int b) {
+    return bandcovMap2[a] < bandcovMap2[b];
+  });
 
   /** Apply scales. the use of m_Scales maybe something wrong. */
-  if (m_UseScales)
+  if (m_UseScales && banded)
+  {
+    for (unsigned int p = 0; p < numberOfParameters; ++p)
+    {
+      for (unsigned int b = 0; b < bandcovsize; ++b)
+      {
+        if (const unsigned int q = p + bandcovMap2[b]; q < numberOfParameters)
+        {
+          bandcov[p][b] = bandcov[p][b] * (1.0 / m_Scales[p]) / m_Scales[q];
+        }
+      }
+    }
+  }
+  else if (m_UseScales)
   {
     for (unsigned int p = 0; p < numberOfParameters; ++p)
     {
@@ -446,7 +487,9 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   for (unsigned int p = 0; p < numberOfParameters; ++p)
   {
     // Do cov.get(p, p) instead of cov(p, p) to avoid creation of an entry that just has zero.
-    const CovarianceValueType covpp = cov.get(p, p);
+    const CovarianceValueType covpp = !banded                       ? cov.get(p, p)
+                                      : bandcovMap[0] < bandcovsize ? bandcov[p][bandcovMap[0]]
+                                                                    : 0.0;
     TrC += covpp;
     diagcov[p] = covpp;
   }
@@ -462,6 +505,13 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
   {
     TrCC += vnl_math::sqr(cov.value());
   }
+  for (unsigned int p = 0; banded && p < numberOfParameters; ++p)
+  {
+    for (const unsigned int b : bandsInOrder)
+    {
+      TrCC += vnl_math::sqr(bandcov[p][b]);
+    }
+  }
 
   /** Symmetry: multiply by 2 and subtract sumsqr(diagcov). */
   TrCC *= 2.0;
@@ -476,8 +526,8 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
    */
   const double sqrt2 = std::sqrt(2.0);
 
-  /** The terms of a sample depend on no other sample, and a maximum does not depend on the order
-   * it is taken in: the samples are shared out between the threads, each with its own workspace.
+  /** A maximum does not depend on the order it is taken in: the samples are shared out between the
+   * threads, each with its own workspace.
    */
   const auto          threader = MultiThreaderBase::New();
   const SizeValueType numberOfChunks = threader->GetNumberOfWorkUnits();
@@ -496,13 +546,28 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
       JacobianType               jacjdiagcovjacj(outdim, outdim);
       JacobianType               jacjcovjacj(outdim, outdim);
       /** Where each parameter is among the nonzero Jacobian indices of the sample; sizejacind elsewhere. */
-      std::vector<SizeValueType> jacindExpanded(numberOfParameters, sizejacind);
+      std::vector<SizeValueType> jacindExpanded(banded ? 0 : numberOfParameters, sizejacind);
+
+      /** In the bands, the upper elements of the rows of a sample: the column and the band of each, a row after
+       * the other, in the order of the parameters. They follow from the differences of the nonzero Jacobian
+       * indices, which are those of the sample before for a B-spline.
+       */
+      struct BandedElement
+      {
+        unsigned int Column;
+        unsigned int Band;
+      };
+      std::vector<BandedElement> bandedElements;
+      std::vector<unsigned int>  firstBandedElement(sizejacind + 1, 0);
+      NonZeroJacobianIndicesType bandedIndices;
+      std::vector<unsigned int>  columnsInOrder(sizejacind);
       std::vector<unsigned int>  rowsOfColumn(sizejacind);
       double                     maxJJ = 0.0;
       double                     maxJCJ = 0.0;
 
+      const SizeValueType begin = chunk * nrofsamples / numberOfChunks;
       const SizeValueType end = (chunk + 1) * nrofsamples / numberOfChunks;
-      for (SizeValueType s = chunk * nrofsamples / numberOfChunks; s < end; ++s)
+      for (SizeValueType s = begin; s < end; ++s)
       {
         /** Read fixed coordinates and get Jacobian. */
         const FixedImagePointType & point = samples[s].m_ImageCoordinates;
@@ -541,9 +606,75 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
         for (unsigned int pi = 0; pi < sizejacind; ++pi)
         {
           const unsigned int p = nzji[pi];
-          jacindExpanded[p] = pi;
+          if (!banded)
+          {
+            jacindExpanded[p] = pi;
+          }
           diagcovsparse[pi] = diagcov[p];
           rowsOfColumn[pi] = singleRow(rowsOfColumn[pi]);
+        }
+
+        /** Adds an element of the covariance matrix, of a column of the sample, to J_j C. */
+        const auto addToJacjcov =
+          [&](const unsigned int pi, const unsigned int qi, const CovarianceValueType covElement) {
+            if (const unsigned int onlyRow = rowsOfColumn[qi]; onlyRow < outdim)
+            {
+              /** The other rows of this column are zero: they add nothing. */
+              jacjcov[onlyRow][pi] += jacj[onlyRow][qi] * covElement;
+            }
+            else
+            {
+              for (unsigned int dx = 0; dx < outdim; ++dx)
+              {
+                jacjcov[dx][pi] += jacj[dx][qi] * covElement;
+              } // dx
+            }
+          };
+
+        if (banded)
+        {
+          const auto sameDifferences = [&] {
+            for (unsigned int pi = 0; pi < sizejacind; ++pi)
+            {
+              if (nzji[pi] - nzji[0] != bandedIndices[pi] - bandedIndices[0])
+              {
+                return false;
+              }
+            }
+            return true;
+          };
+          if (bandedIndices.empty() || !sameDifferences())
+          {
+            bandedIndices = nzji;
+            std::iota(columnsInOrder.begin(), columnsInOrder.end(), 0u);
+            std::stable_sort(columnsInOrder.begin(),
+                             columnsInOrder.end(),
+                             [&nzji](const unsigned int a, const unsigned int b) { return nzji[a] < nzji[b]; });
+            bandedElements.clear();
+            for (unsigned int pi = 0; pi < sizejacind; ++pi)
+            {
+              firstBandedElement[pi] = bandedElements.size();
+              for (const unsigned int qi : columnsInOrder)
+              {
+                if (nzji[qi] >= nzji[pi])
+                {
+                  if (const unsigned int band = bandcovMap[nzji[qi] - nzji[pi]]; band < bandcovsize)
+                  {
+                    bandedElements.push_back({ qi, band });
+                  }
+                }
+              }
+            }
+            firstBandedElement[sizejacind] = bandedElements.size();
+          }
+          for (unsigned int pi = 0; pi < sizejacind; ++pi)
+          {
+            const double * const covRow = bandcov[nzji[pi]];
+            for (unsigned int e = firstBandedElement[pi]; e < firstBandedElement[pi + 1]; ++e)
+            {
+              addToJacjcov(pi, bandedElements[e].Column, covRow[bandedElements[e].Band]);
+            }
+          }
         }
 
         /** We below calculate jacjC = J_j cov^T, but later we will correct
@@ -551,7 +682,7 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
          * J C J' = J (cov + cov' - diag(cov')) J'.
          * (NB: cov now still contains only the upper triangular part of C)
          */
-        for (unsigned int pi = 0; pi < sizejacind; ++pi)
+        for (unsigned int pi = 0; !banded && pi < sizejacind; ++pi)
         {
           /** Loop over row of the sparse cov matrix. */
           for (const auto & covRowEntry : cov.get_row(nzji[pi]))
@@ -562,25 +693,13 @@ ComputeJacobianTerms<TFixedImage, TTransform>::Compute() const -> Terms
             if (qi < sizejacind)
             {
               /** If found, update the jacjC matrix. */
-              const CovarianceValueType covElement = covRowEntry.second;
-              if (const unsigned int onlyRow = rowsOfColumn[qi]; onlyRow < outdim)
-              {
-                /** The other rows of this column are zero: they add nothing. */
-                jacjcov[onlyRow][pi] += jacj[onlyRow][qi] * covElement;
-              }
-              else
-              {
-                for (unsigned int dx = 0; dx < outdim; ++dx)
-                {
-                  jacjcov[dx][pi] += jacj[dx][qi] * covElement;
-                } // dx
-              }
+              addToJacjcov(pi, qi, covRowEntry.second);
             } // if qi < sizejacind
           } // for covrow
         } // pi
 
         /** The indices of this sample leave the expanded format: only they were set. */
-        for (unsigned int pi = 0; pi < sizejacind; ++pi)
+        for (unsigned int pi = 0; !banded && pi < sizejacind; ++pi)
         {
           jacindExpanded[nzji[pi]] = sizejacind;
         }
