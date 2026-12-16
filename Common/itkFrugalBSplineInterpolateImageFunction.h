@@ -336,18 +336,24 @@ private:
       }
     }
 
+    /** The points of the support are read, and summed, a line along the first axis after the other: the points
+     * of a line share their position along every other axis.
+     */
     template <typename TPixel>
     void
     Read(const TPixel * const buffer, const OffsetValueType (&offsets)[Dimension][Length])
     {
-      for (unsigned int p = 0; p < NumberOfPoints; ++p)
+      for (unsigned int line = 0; line < NumberOfPoints; line += Length)
       {
         OffsetValueType offset = 0;
-        for (unsigned int n = 0; n < Dimension; ++n)
+        for (unsigned int n = 1; n < Dimension; ++n)
         {
-          offset += offsets[n][Position(p, n)];
+          offset += offsets[n][Position(line, n)];
         }
-        Coefficients[p] = buffer[offset];
+        for (unsigned int k = 0; k < Length; ++k)
+        {
+          Coefficients[line + k] = buffer[offset + offsets[0][k]];
+        }
       }
     }
   };
@@ -385,14 +391,17 @@ private:
     using SupportType = Support<VOrder>;
     const SupportType support(*this, x);
     double            interpolated = 0.0;
-    for (unsigned int p = 0; p < SupportType::NumberOfPoints; ++p)
+    for (unsigned int line = 0; line < SupportType::NumberOfPoints; line += SupportType::Length)
     {
-      double w = 1.0;
-      for (unsigned int n = 0; n < SupportType::Dimension; ++n)
+      for (unsigned int k = 0; k < SupportType::Length; ++k)
       {
-        w *= support.Weights[n][SupportType::Position(p, n)];
+        double w = support.Weights[0][k];
+        for (unsigned int n = 1; n < SupportType::Dimension; ++n)
+        {
+          w *= support.Weights[n][SupportType::Position(line, n)];
+        }
+        interpolated += w * support.Coefficients[line + k];
       }
-      interpolated += w * support.Coefficients[p];
     }
     return interpolated;
   }
@@ -409,24 +418,27 @@ private:
     const SupportType support(*this, x);
     double            interpolated = 0.0;
     double            derivative[SupportType::Dimension]{};
-    for (unsigned int p = 0; p < SupportType::NumberOfPoints; ++p)
+    for (unsigned int line = 0; line < SupportType::NumberOfPoints; line += SupportType::Length)
     {
-      const double coefficient = support.Coefficients[p];
-      double       w = 1.0;
-      for (unsigned int n = 0; n < SupportType::Dimension; ++n)
+      for (unsigned int k = 0; k < SupportType::Length; ++k)
       {
-        w *= support.Weights[n][SupportType::Position(p, n)];
-      }
-      interpolated += w * coefficient;
-      for (unsigned int n = 0; n < SupportType::Dimension; ++n)
-      {
-        double w1 = 1.0;
-        for (unsigned int n1 = 0; n1 < SupportType::Dimension; ++n1)
+        const double coefficient = support.Coefficients[line + k];
+        double       w = support.Weights[0][k];
+        for (unsigned int n = 1; n < SupportType::Dimension; ++n)
         {
-          const unsigned int k = SupportType::Position(p, n1);
-          w1 *= n1 == n ? support.DerivativeWeights[n1][k] : support.Weights[n1][k];
+          w *= support.Weights[n][SupportType::Position(line, n)];
         }
-        derivative[n] += w1 * coefficient;
+        interpolated += w * coefficient;
+        for (unsigned int n = 0; n < SupportType::Dimension; ++n)
+        {
+          double w1 = n == 0 ? support.DerivativeWeights[0][k] : support.Weights[0][k];
+          for (unsigned int n1 = 1; n1 < SupportType::Dimension; ++n1)
+          {
+            const unsigned int position = SupportType::Position(line, n1);
+            w1 *= n1 == n ? support.DerivativeWeights[n1][position] : support.Weights[n1][position];
+          }
+          derivative[n] += w1 * coefficient;
+        }
       }
     }
     const TImageType & image = *this->GetInputImage();
