@@ -103,18 +103,14 @@ RecursiveBSplineTransform<TScalar, NDimensions, VSplineOrder>::GetJacobian(
 
   /** Initialize. */
   const NumberOfParametersType nnzji = this->GetNumberOfNonZeroJacobianIndices();
-  if ((jacobian.cols() != nnzji) || (jacobian.rows() != SpaceDimension))
-  {
-    jacobian.set_size(SpaceDimension, nnzji);
-    jacobian.fill(0.0);
-  }
+  jacobian.set_size(SpaceDimension, nnzji);
+  jacobian.fill(0.0);
 
   /** NOTE: if the support region does not lie totally within the grid
    * we assume zero displacement and zero Jacobian.
    */
   if (!this->InsideValidRegion(cindex))
   {
-    jacobian.fill(0.0);
     nonZeroJacobianIndices.resize(this->GetNumberOfNonZeroJacobianIndices());
     std::iota(nonZeroJacobianIndices.begin(), nonZeroJacobianIndices.end(), 0u);
     return;

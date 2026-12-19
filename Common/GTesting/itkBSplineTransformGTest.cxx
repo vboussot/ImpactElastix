@@ -59,11 +59,33 @@ TYPED_TEST(BSplineTransform, GetJacobianIsZeroOffTheGrid)
 
   transform->GetJacobian(
     itk::MakeFilled<typename TypeParam::InputPointType>(insideTheGrid), jacobian, nonZeroJacobianIndices);
-  ASSERT_GT(jacobian.frobenius_norm(), 0.0);
+  ASSERT_FALSE(jacobian.is_zero());
 
   transform->GetJacobian(
     itk::MakeFilled<typename TypeParam::InputPointType>(offTheGrid), jacobian, nonZeroJacobianIndices);
-  EXPECT_EQ(jacobian.frobenius_norm(), 0.0);
+  const typename TypeParam::JacobianType zeroFilledJacobian(
+    TypeParam::SpaceDimension, transform->GetNumberOfNonZeroJacobianIndices(), 0.0);
+  EXPECT_EQ(jacobian, zeroFilledJacobian);
+}
+
+
+// Tests that the Jacobian of a point inside the grid does not depend on the values of the Jacobian passed in.
+TYPED_TEST(BSplineTransform, GetJacobianInsideTheGridIgnoresTheJacobianPassedIn)
+{
+  const auto transform = CreateTransformOnTenByTenByTenGrid<TypeParam>();
+  const auto pointInsideTheGrid = itk::MakeFilled<typename TypeParam::InputPointType>(insideTheGrid);
+
+  typename TypeParam::NonZeroJacobianIndicesType nonZeroJacobianIndices;
+
+  typename TypeParam::JacobianType jacobian1(
+    TypeParam::SpaceDimension, transform->GetNumberOfNonZeroJacobianIndices(), 1.0);
+  transform->GetJacobian(pointInsideTheGrid, jacobian1, nonZeroJacobianIndices);
+
+  typename TypeParam::JacobianType jacobian2(
+    TypeParam::SpaceDimension, transform->GetNumberOfNonZeroJacobianIndices(), 2.0);
+  transform->GetJacobian(pointInsideTheGrid, jacobian2, nonZeroJacobianIndices);
+
+  EXPECT_EQ(jacobian1, jacobian2);
 }
 
 
@@ -80,9 +102,10 @@ TYPED_TEST(BSplineTransform, EvaluateJacobianWithImageGradientProductIsZeroOffTh
     gradient,
     imageJacobian,
     nonZeroJacobianIndices);
-  ASSERT_GT(imageJacobian.two_norm(), 0.0);
+  ASSERT_FALSE(imageJacobian.is_zero());
 
   transform->EvaluateJacobianWithImageGradientProduct(
     itk::MakeFilled<typename TypeParam::InputPointType>(offTheGrid), gradient, imageJacobian, nonZeroJacobianIndices);
-  EXPECT_EQ(imageJacobian.two_norm(), 0.0);
+  const typename TypeParam::DerivativeType zeroFilledImageJacobian(transform->GetNumberOfNonZeroJacobianIndices(), 0.0);
+  EXPECT_EQ(imageJacobian, zeroFilledImageJacobian);
 }
