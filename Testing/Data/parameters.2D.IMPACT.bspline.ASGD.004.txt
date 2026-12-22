@@ -57,7 +57,7 @@
 (ImpactPatchSize0 0 0)
 (ImpactVoxelSize0 3 3)
 (ImpactLayersMask0 "1")
-(ImpactSubsetFeatures0 4)
+(ImpactSubsetFeatures0 2)
 (ImpactLayersWeight0 1)
 (ImpactPCA0 0)
 (ImpactDistance0 "L2")
